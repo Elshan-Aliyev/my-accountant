@@ -1,0 +1,424 @@
+import { useCallback, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import "./styles.css";
+
+type Scope = { id: string; name: string; scope_type: "personal" | "business" };
+type BackendConfig = { online: boolean; base_url: string | null; token: string | null; error: string | null };
+type ImportFile = {
+  id: string;
+  relative_path: string;
+  detected_format: string | null;
+  status: string;
+  error_code: string | null;
+  error_message: string | null;
+  record_count: number;
+  sha256: string | null;
+};
+type ImportBatch = {
+  id: string;
+  scope_id: string;
+  selected_folder: string;
+  status: string;
+  created_at: string;
+  completed_at: string | null;
+  scope_name?: string;
+  file_count: number;
+  record_count: number;
+  overlap_candidate_count?: number;
+  counts: Record<string, number>;
+  retryable_file_count?: number;
+  files?: ImportFile[];
+};
+type StagedRecord = {
+  id: string;
+  document_id: string;
+  file_name: string;
+  sha256: string;
+  source_locator: string;
+  extracted_text: string;
+  raw_source_values: unknown;
+  transaction_date: string | null;
+  description: string | null;
+  debit_minor: number | null;
+  credit_minor: number | null;
+  currency: string | null;
+  extraction_method: string;
+  review_reasons: string[];
+  needs_review: boolean;
+  source_status: "available" | "missing" | "changed" | "unavailable";
+};
+type RecordPage = { page: number; page_size: number; total: number; items: StagedRecord[] };
+type Overlap = {
+  candidate_id: string;
+  match_reason: string;
+  record_id: string;
+  record_locator: string;
+  record_file_name: string;
+  other_record_id: string;
+  other_locator: string;
+  other_file_name: string;
+};
+type SourceDocument = {
+  batch_file_id: string;
+  relative_path: string;
+  file_status: string;
+  record_count: number;
+  document_id: string | null;
+  file_name: string | null;
+  sha256: string | null;
+  detected_format: string | null;
+};
+
+function folderName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? "Selected folder";
+}
+
+async function request<T>(config: BackendConfig, path: string, init?: RequestInit): Promise<T> {
+  if (!config.online || !config.base_url || !config.token) throw new Error(config.error ?? "Local accounting service is unavailable.");
+  const response = await fetch(`${config.base_url}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.token}`, ...init?.headers },
+  });
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try {
+      const body = await response.json();
+      message = body.detail ?? message;
+    } catch {
+      // Keep the transport message when the response has no JSON body.
+    }
+    throw new Error(message);
+  }
+  return response.json() as Promise<T>;
+}
+
+function App() {
+  const [scopes, setScopes] = useState<Scope[]>([]);
+  const [scopeId, setScopeId] = useState("");
+  const [history, setHistory] = useState<ImportBatch[]>([]);
+  const [activeBatch, setActiveBatch] = useState<ImportBatch | null>(null);
+  const [serviceOnline, setServiceOnline] = useState(false);
+  const [backendConfig, setBackendConfig] = useState<BackendConfig>({ online: false, base_url: null, token: null, error: "Waiting for the local service." });
+  const [documents, setDocuments] = useState<SourceDocument[]>([]);
+  const [recordPage, setRecordPage] = useState<RecordPage | null>(null);
+  const [recordPageNumber, setRecordPageNumber] = useState(1);
+  const [reviewFilter, setReviewFilter] = useState("all");
+  const [overlaps, setOverlaps] = useState<Overlap[]>([]);
+  const [selectedRecord, setSelectedRecord] = useState<StagedRecord | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async () => {
+    if (!isTauri()) {
+      const message = "Open the Windows desktop app to connect to its managed local service.";
+      setServiceOnline(false);
+      setBackendConfig({ online: false, base_url: null, token: null, error: message });
+      return;
+    }
+    try {
+      const config = await invoke<BackendConfig>("backend_config");
+      setBackendConfig(config);
+      if (!config.online) throw new Error(config.error ?? "Local accounting service is unavailable.");
+      const [scopeRows, batches] = await Promise.all([
+        request<Scope[]>(config, "/scopes"),
+        request<ImportBatch[]>(config, "/imports"),
+      ]);
+      setScopes(scopeRows);
+      setScopeId((current) => current || scopeRows[0]?.id || "");
+      setHistory(batches);
+      setServiceOnline(true);
+    } catch (reason) {
+      setServiceOnline(false);
+      if (reason instanceof Error) setBackendConfig((current) => ({ ...current, online: false, error: reason.message }));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 5000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig) => {
+    const scopePath = `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}`;
+    const [documentRows, pageData, overlapRows] = await Promise.all([
+      request<SourceDocument[]>(config, `${scopePath}/documents`),
+      request<RecordPage>(config, `${scopePath}/records?page=${page}&page_size=25&review_status=${filter}`),
+      request<Overlap[]>(config, `${scopePath}/overlaps`),
+    ]);
+    setDocuments(documentRows);
+    setRecordPage(pageData);
+    setRecordPageNumber(page);
+    setOverlaps(overlapRows);
+    setSelectedRecord(null);
+  };
+
+  const restartBackend = async () => {
+    setError("");
+    setBusy(true);
+    try {
+      const config = await invoke<BackendConfig>("restart_backend");
+      setBackendConfig(config);
+      if (!config.online) throw new Error(config.error ?? "The local service could not be restarted.");
+      await refresh();
+      setNotice("Local accounting service is ready.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The local service could not be restarted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const chooseFolder = async () => {
+    setError("");
+    if (!isTauri()) {
+      setError("Folder selection is available in the Windows desktop app.");
+      return;
+    }
+    try {
+      const selected = await open({
+        title: "Choose a folder containing statements",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof selected === "string") await scanFolder(selected);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not open the folder picker.");
+    }
+  };
+
+  const scanFolder = async (folder: string) => {
+    if (!scopeId) return;
+    setBusy(true);
+    setError("");
+    setNotice("Scanning selected folder and hashing supported documents…");
+    try {
+      const batch = await request<ImportBatch>(backendConfig, "/imports/scan", {
+        method: "POST",
+        body: JSON.stringify({ selected_folder: folder, scope_id: scopeId }),
+      });
+      setNotice(`Found ${batch.file_count} files. Parsing supported, non-duplicate documents…`);
+      const processed = await request<ImportBatch>(backendConfig, `/imports/${batch.id}/process`, { method: "POST" });
+      setActiveBatch(processed);
+      await loadBatchPanel(processed, 1, reviewFilter, backendConfig);
+      setNotice(`Import finished: ${processed.record_count} staged extraction rows; ${processed.overlap_candidate_count ?? 0} possible overlaps flagged for review. No rows were posted to the accounting register.`);
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The folder could not be imported.");
+      setNotice("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openBatch = async (id: string) => {
+    try {
+      const batch = await request<ImportBatch>(backendConfig, `/imports/${id}`);
+      setActiveBatch(batch);
+      setReviewFilter("all");
+      await loadBatchPanel(batch, 1, "all", backendConfig);
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Import details could not be loaded.");
+    }
+  };
+
+  const changeReviewFilter = async (filter: string) => {
+    setReviewFilter(filter);
+    if (!activeBatch) return;
+    try {
+      await loadBatchPanel(activeBatch, 1, filter, backendConfig);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Records could not be loaded.");
+    }
+  };
+
+  const changeRecordPage = async (page: number) => {
+    if (!activeBatch) return;
+    try {
+      await loadBatchPanel(activeBatch, page, reviewFilter, backendConfig);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Records could not be loaded.");
+    }
+  };
+
+  const openRecord = async (id: string) => {
+    if (!activeBatch) return;
+    try {
+      const record = await request<StagedRecord>(
+        backendConfig,
+        `/scopes/${encodeURIComponent(activeBatch.scope_id)}/imports/records/${encodeURIComponent(id)}`,
+      );
+      setSelectedRecord(record);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Evidence could not be loaded.");
+    }
+  };
+
+  const retryFailedFiles = async () => {
+    if (!activeBatch) return;
+    setBusy(true);
+    setError("");
+    try {
+      const processed = await request<ImportBatch>(backendConfig, `/imports/${activeBatch.id}/process`, { method: "POST" });
+      setActiveBatch(processed);
+      await loadBatchPanel(processed, 1, reviewFilter, backendConfig);
+      setNotice("Eligible failed files were retried. Review the updated file statuses below.");
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The failed files could not be retried.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedScope = scopes.find((scope) => scope.id === scopeId);
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-mark" aria-hidden="true"><span>A</span></div>
+        <div className="brand-copy">
+          <span className="eyebrow">ACCOUNTING</span>
+          <strong>Intelligence</strong>
+        </div>
+        <div className="sidebar-rule" />
+        <div className="nav-label">WORKSPACE</div>
+        <div className="nav-item active"><span className="nav-icon">↥</span> Statement imports</div>
+        <div className="sidebar-bottom">
+          <span className={`service-dot ${serviceOnline ? "online" : ""}`} />
+          <span>{serviceOnline ? "Local service connected" : "Local service offline"}</span>
+          <button className="icon-button" onClick={() => void refresh()} aria-label="Refresh service status">↻</button>
+        </div>
+      </aside>
+
+      <main className="main-content">
+        <header className="topbar">
+          <div><span className="eyebrow">DOCUMENT CENTER</span><span className="breadcrumb"> / Imports</span></div>
+          <div className="local-badge"><span className="lock-icon">▣</span> Stored locally</div>
+        </header>
+
+        <section className="page-heading">
+          <div>
+            <span className="section-kicker">SPRINT 02 · DOCUMENT INTAKE</span>
+            <h1>Statement imports</h1>
+            <p>Scan a folder, extract statement data, and review each document’s import status.</p>
+          </div>
+          <div className="scope-control">
+            <label htmlFor="scope">ACCOUNTING SCOPE</label>
+            <select id="scope" value={scopeId} onChange={(event) => setScopeId(event.target.value)} disabled={!scopes.length || busy}>
+              {scopes.map((scope) => <option key={scope.id} value={scope.id}>{scope.name}</option>)}
+            </select>
+          </div>
+        </section>
+
+        {!serviceOnline && (
+          <section className="service-callout">
+            <div className="callout-icon">i</div>
+            <div className="callout-copy"><strong>Local accounting service unavailable</strong><p>{backendConfig.error ?? "The bundled service has not reported ready."}</p></div>
+            {isTauri() && <button className="subtle-button" onClick={() => void restartBackend()} disabled={busy}>Restart service</button>}
+          </section>
+        )}
+
+        <section className="import-panel">
+          <div className="panel-intro">
+            <div className="upload-illustration"><span>↥</span><i>PDF</i><i>CSV</i></div>
+            <div>
+              <div className="panel-title-row"><h2>Import from a folder</h2><span className="private-label">PRIVATE BY DEFAULT</span></div>
+              <p>Choose a folder. Supported files are inspected and hashed before parsing. Unsupported and executable files are rejected.</p>
+              <div className="format-list"><span>CSV</span><span>XLS</span><span>XLSX</span><span>PDF</span><span>JPEG</span></div>
+            </div>
+          </div>
+          <div className="panel-action">
+            <button className="primary-button" onClick={() => void chooseFolder()} disabled={busy || !serviceOnline || !selectedScope}>
+              {busy ? <><span className="spinner" /> Importing…</> : <>Choose folder <span>→</span></>}
+            </button>
+            <small>Files remain on this computer.</small>
+          </div>
+        </section>
+
+        {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
+
+        <section className="history-section">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">ACTIVITY</span><h2>Import history</h2></div>
+            <button className="subtle-button" onClick={() => void refresh()}>Refresh <span>↻</span></button>
+          </div>
+          <div className="history-layout">
+            <div className="history-list">
+              {history.length === 0 ? (
+                <div className="empty-state"><div className="empty-icon">▤</div><strong>No imports yet</strong><span>Choose a statement folder to start a local import.</span></div>
+              ) : history.map((batch) => (
+                <button className={`history-card ${activeBatch?.id === batch.id ? "selected" : ""}`} key={batch.id} onClick={() => void openBatch(batch.id)}>
+                  <span className="history-symbol">▤</span>
+                  <span className="history-main"><strong>{folderName(batch.selected_folder)}</strong><small>{batch.scope_name ?? scopes.find((scope) => scope.id === batch.scope_id)?.name ?? "Accounting scope"} · {new Date(batch.created_at).toLocaleString()}</small></span>
+                  <span className={`status-pill status-${batch.status}`}>{batch.status}</span>
+                  <span className="history-count">{batch.file_count} files</span>
+                </button>
+              ))}
+            </div>
+            <div className="detail-panel">
+              {activeBatch ? (
+                <>
+                  <div className="detail-heading"><div><span className="eyebrow">BATCH DETAILS</span><h3>{folderName(activeBatch.selected_folder)}</h3></div><span className={`status-pill status-${activeBatch.status}`}>{activeBatch.status}</span></div>
+                  <div className="summary-grid">
+                    <div><strong>{activeBatch.file_count}</strong><span>Files scanned</span></div>
+                    <div><strong>{(activeBatch.counts?.parsed ?? 0) + (activeBatch.counts?.review ?? 0)}</strong><span>Files processed</span></div>
+                    <div><strong>{activeBatch.counts?.review ?? 0}</strong><span>Files needing review</span></div>
+                    <div><strong>{activeBatch.record_count}</strong><span>Staged rows</span></div>
+                    <div><strong>{activeBatch.counts?.duplicate ?? 0}</strong><span>Duplicates</span></div>
+                    <div><strong>{activeBatch.overlap_candidate_count ?? 0}</strong><span>Possible overlaps</span></div>
+                  </div>
+                  <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing has been approved or posted to accounting transactions.</div>
+                  {!!activeBatch.retryable_file_count && (
+                    <div className="retry-row"><span>{activeBatch.retryable_file_count} failed file(s) can be retried.</span><button className="subtle-button" onClick={() => void retryFailedFiles()} disabled={busy}>Retry failed files</button></div>
+                  )}
+                  <div className="file-list-title">SOURCE DOCUMENTS <span>{documents.length}</span></div>
+                  <div className="file-list">
+                    {(activeBatch.files ?? []).map((file) => (
+                      <div className="file-row" key={file.id}>
+                        <span className="file-type">{file.detected_format?.toUpperCase() ?? "FILE"}</span>
+                        <span className="file-name"><strong>{file.relative_path}</strong>{file.record_count > 0 && <small>{file.record_count} staged rows</small>}{documents.find((document) => document.batch_file_id === file.id)?.sha256 && <small>SHA-256: {documents.find((document) => document.batch_file_id === file.id)?.sha256}</small>}{file.error_code && <small className="file-error">{file.error_message ?? file.error_code.replace(/_/g, " ")}</small>}</span>
+                        <span className={`status-pill status-${file.status}`}>{file.status}</span>
+                      </div>
+                    ))}
+                    {!activeBatch.files?.length && <div className="detail-empty">No document details available.</div>}
+                  </div>
+                  <div className="review-section">
+                    <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className="not-posted-pill">NOT POSTED</span></div>
+                    <div className="review-toolbar"><label htmlFor="review-filter">Show rows</label><select id="review-filter" value={reviewFilter} onChange={(event) => void changeReviewFilter(event.target.value)}><option value="all">All rows</option><option value="needs_review">Needs review</option><option value="clear">No parser warnings</option></select><span>{recordPage?.total ?? 0} rows</span></div>
+                    <div className="record-list">
+                      {(recordPage?.items ?? []).map((record) => {
+                        const isDebit = record.debit_minor !== null;
+                        const minor = record.debit_minor ?? record.credit_minor;
+                        const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.currency ?? "currency unknown"}`;
+                        return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
+                          <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
+                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator}</small></span>
+                          <span className="record-amount">{amount}</span>
+                          <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{record.needs_review ? record.review_reasons.map((reason) => reason.replace(/_/g, " ")).join(", ") : "No parser warnings"}</span>
+                        </button>;
+                      })}
+                      {!recordPage?.items.length && <div className="detail-empty">No staged rows match this filter.</div>}
+                    </div>
+                    <div className="pagination-row"><span>Page {recordPage?.page ?? 1} of {Math.max(1, Math.ceil((recordPage?.total ?? 0) / (recordPage?.page_size ?? 25)))}</span><div><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber - 1)} disabled={recordPageNumber <= 1}>Previous</button><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber + 1)} disabled={!recordPage || recordPageNumber * recordPage.page_size >= recordPage.total}>Next</button></div></div>
+                    {selectedRecord && <section className="evidence-card"><div className="evidence-heading"><div><span className="eyebrow">SOURCE EVIDENCE</span><h4>{selectedRecord.file_name} · {selectedRecord.source_locator}</h4></div><span className={`status-pill status-${selectedRecord.source_status}`}>{selectedRecord.source_status === "available" ? "Source hash verified" : `Source ${selectedRecord.source_status}`}</span></div><p className="evidence-text">{selectedRecord.extracted_text || "No source text was extracted for this record."}</p><div className="evidence-meta"><span>Method: {selectedRecord.extraction_method}</span><span>SHA-256: {selectedRecord.sha256}</span><span>Document ID: {selectedRecord.document_id}</span></div><details><summary>Raw source values</summary><pre>{JSON.stringify(selectedRecord.raw_source_values, null, 2)}</pre></details></section>}
+                  </div>
+                  <div className="review-section overlap-section"><div className="review-section-heading"><div><span className="eyebrow">DUPLICATE REVIEW</span><h3>Possible overlapping transactions</h3></div><span>{overlaps.length} candidates</span></div>{overlaps.length ? overlaps.map((overlap) => <div className="overlap-row" key={overlap.candidate_id}><div><strong>{overlap.record_file_name} · {overlap.record_locator}</strong><small>Matches {overlap.other_file_name} · {overlap.other_locator}</small><small>{overlap.match_reason.replace(/_/g, " ")}</small></div><button className="subtle-button" onClick={() => void openRecord(overlap.record_id)}>Inspect first row</button><button className="subtle-button" onClick={() => void openRecord(overlap.other_record_id)}>Inspect match</button></div>) : <div className="detail-empty">No overlap candidates in this batch.</div>}</div>
+                </>
+              ) : <div className="detail-empty detail-placeholder">Select an import to view its document status and extraction summary.</div>}
+            </div>
+          </div>
+        </section>
+
+        <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>
+      </main>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
+
