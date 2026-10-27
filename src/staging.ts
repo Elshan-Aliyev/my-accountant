@@ -1,0 +1,123 @@
+/** Review of staged rows: account assignment, corrections and posting readiness (nothing is posted here). */
+
+export type Finding = { code: string; field: string; message: string };
+export type Review = {
+  account_id: string | null;
+  account_name: string | null;
+  transaction_date: string | null;
+  description: string | null;
+  direction: "debit" | "credit" | null;
+  amount_minor: number | null;
+  currency: string | null;
+  overlap_confirmed: boolean;
+  cross_scope_confirmed: boolean;
+  status: "pending" | "excluded" | "posted";
+};
+export type Effective = {
+  transaction_date: string | null;
+  description: string | null;
+  direction: "debit" | "credit" | null;
+  amount_minor: number | null;
+  currency: string | null;
+};
+export type ReviewedRecord = {
+  id: string;
+  batch_id: string;
+  scope_id: string;
+  transaction_date: string | null;
+  description: string | null;
+  debit_minor: number | null;
+  credit_minor: number | null;
+  currency: string | null;
+  review: Review;
+  effective: Effective;
+  findings: Finding[];
+  eligible: boolean;
+};
+export type ValidationResult = {
+  batch_id: string;
+  ready: boolean;
+  counts: { rows: number; excluded: number; posted: number; ready: number; needs_attention: number };
+  batch_findings: { code: string; message: string }[];
+  rows: { record_id: string; source_locator: string; findings: Finding[] }[];
+  rows_truncated: boolean;
+};
+/** Form values are strings; an empty string means "no correction: use the staged value". */
+export type ReviewForm = {
+  account_id: string;
+  transaction_date: string;
+  description: string;
+  direction: "" | "debit" | "credit";
+  amount: string;
+  currency: string;
+};
+export type RecordPageOf<T> = { page: number; page_size: number; total: number; items: T[] };
+
+/** Dollars and cents to whole cents. Returns null for empty input and "invalid" for anything else unusable. */
+export function parseAmountInput(text: string): number | null | "invalid" {
+  const cleaned = text.trim().replace(/,/g, "");
+  if (!cleaned) return null;
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned);
+  if (!match) return "invalid";
+  const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return minor > 0 && Number.isSafeInteger(minor) ? minor : "invalid";
+}
+
+export function formatMinor(minor: number): string {
+  return `${Math.floor(minor / 100)}.${String(minor % 100).padStart(2, "0")}`;
+}
+
+export function reviewFormFrom(record: ReviewedRecord): ReviewForm {
+  const review = record.review;
+  return {
+    account_id: review.account_id ?? "",
+    transaction_date: review.transaction_date ?? "",
+    description: review.description ?? "",
+    direction: review.direction ?? "",
+    amount: review.amount_minor === null ? "" : formatMinor(review.amount_minor),
+    currency: review.currency ?? "",
+  };
+}
+
+/** The changed fields only, as the API expects them. Throws a readable Error for invalid input. */
+export function buildReviewPatch(record: ReviewedRecord, form: ReviewForm): Record<string, string | number | null> {
+  const review = record.review;
+  const patch: Record<string, string | number | null> = {};
+  const text = (value: string) => (value.trim() === "" ? null : value.trim());
+  if (form.transaction_date.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(form.transaction_date.trim())) {
+    throw new Error("Enter the date as YYYY-MM-DD.");
+  }
+  const amount = parseAmountInput(form.amount);
+  if (amount === "invalid") throw new Error("Enter the amount as a positive number with up to two decimals.");
+  const wanted: Record<string, string | number | null> = {
+    account_id: text(form.account_id),
+    transaction_date: text(form.transaction_date),
+    description: text(form.description),
+    direction: form.direction === "" ? null : form.direction,
+    amount_minor: amount,
+    currency: text(form.currency),
+  };
+  for (const [field, value] of Object.entries(wanted)) {
+    if (value !== (review as unknown as Record<string, unknown>)[field]) patch[field] = value;
+  }
+  return patch;
+}
+
+export function summarizeValidation(result: ValidationResult): string {
+  const { counts } = result;
+  const excluded = counts.excluded ? ` (${counts.excluded} excluded)` : "";
+  if (result.ready) return `Ready for posting: ${counts.ready} ${counts.ready === 1 ? "row" : "rows"}${excluded}.`;
+  const parts = [];
+  if (counts.needs_attention) parts.push(`${counts.needs_attention} ${counts.needs_attention === 1 ? "row needs" : "rows need"} attention.`);
+  parts.push(...result.batch_findings.map((finding) => finding.message));
+  return `Not ready: ${parts.join(" ")}`;
+}
+
+/** Replace a saved row in the shown page, unless the user has since switched scope or batch. */
+export function applyRecordUpdate<T extends ReviewedRecord>(
+  page: RecordPageOf<T> | null, saved: T, currentScope: string, currentBatch: string,
+): RecordPageOf<T> | null {
+  if (!page || saved.scope_id !== currentScope || saved.batch_id !== currentBatch) return page;
+  if (!page.items.some((item) => item.id === saved.id)) return page;
+  return { ...page, items: page.items.map((item) => (item.id === saved.id ? saved : item)) };
+}

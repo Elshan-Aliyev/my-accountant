@@ -1,0 +1,62 @@
+// Run with: npm run test:frontend  (Node's built-in test runner; no extra dependencies)
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  applyRecordUpdate, buildReviewPatch, formatMinor, parseAmountInput, reviewFormFrom, summarizeValidation,
+  type ReviewedRecord, type ValidationResult,
+} from "../../src/staging.ts";
+
+function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
+  return {
+    id: "r1", batch_id: "b1", scope_id: "default-personal", transaction_date: null, description: "Synthetic Staged",
+    debit_minor: null, credit_minor: null, currency: null,
+    review: { account_id: null, account_name: null, transaction_date: null, description: null, direction: null,
+      amount_minor: null, currency: null, overlap_confirmed: false, cross_scope_confirmed: false, status: "pending" },
+    effective: { transaction_date: null, description: "Synthetic Staged", direction: null, amount_minor: null, currency: null },
+    findings: [{ code: "account_missing", field: "account_id", message: "Choose the account this transaction belongs to." }],
+    eligible: false,
+    ...overrides,
+  };
+}
+
+test("amounts are entered in dollars and cents and stored as whole cents", () => {
+  assert.equal(parseAmountInput("12"), 1200);
+  assert.equal(parseAmountInput("12.3"), 1230);
+  assert.equal(parseAmountInput(" 1,234.56 "), 123456);
+  assert.equal(parseAmountInput(""), null);
+  for (const bad of ["0", "-5", "1.234", "abc", "12.", "1e3"]) assert.equal(parseAmountInput(bad), "invalid", bad);
+  assert.equal(formatMinor(123456), "1234.56");
+  assert.equal(formatMinor(5), "0.05");
+});
+
+test("only changed fields are sent; clearing a correction sends null", () => {
+  const original = record({ review: { ...record().review, account_id: "a1", transaction_date: "2026-02-04" } });
+  const form = reviewFormFrom(original);
+  assert.deepEqual(buildReviewPatch(original, form), {});
+  assert.deepEqual(buildReviewPatch(original, { ...form, account_id: "a2", amount: "19.99", direction: "debit" }),
+    { account_id: "a2", amount_minor: 1999, direction: "debit" });
+  assert.deepEqual(buildReviewPatch(original, { ...form, transaction_date: "" }), { transaction_date: null });
+  assert.deepEqual(buildReviewPatch(original, { ...form, account_id: "" }), { account_id: null });
+  assert.throws(() => buildReviewPatch(original, { ...form, amount: "1.999" }), /amount/i);
+  assert.throws(() => buildReviewPatch(original, { ...form, transaction_date: "02/04/2026" }), /YYYY-MM-DD/);
+});
+
+test("readiness summary reflects the validation result", () => {
+  const ready: ValidationResult = { batch_id: "b1", ready: true, batch_findings: [], rows: [], rows_truncated: false,
+    counts: { rows: 3, excluded: 1, posted: 0, ready: 2, needs_attention: 0 } };
+  assert.equal(summarizeValidation(ready), "Ready for posting: 2 rows (1 excluded).");
+  const blocked: ValidationResult = { ...ready, ready: false, counts: { ...ready.counts, ready: 1, needs_attention: 1 },
+    batch_findings: [{ code: "files_need_retry", message: "Some files in this import failed. Retry or review them first." }] };
+  assert.equal(summarizeValidation(blocked), "Not ready: 1 row needs attention. Some files in this import failed. Retry or review them first.");
+});
+
+test("a saved row updates only the page it belongs to", () => {
+  const page = { page: 1, page_size: 25, total: 1, items: [record()] };
+  const saved = record({ eligible: true, findings: [] });
+  assert.equal(applyRecordUpdate(page, saved, "default-personal", "b1").items[0].eligible, true);
+  assert.equal(applyRecordUpdate(page, saved, "default-business", "b1"), page);  // scope switched meanwhile
+  assert.equal(applyRecordUpdate(page, saved, "default-personal", "b2"), page);  // another batch is open
+  assert.equal(applyRecordUpdate(page, { ...saved, scope_id: "default-business" }, "default-personal", "b1"), page);
+  assert.equal(applyRecordUpdate(null, saved, "default-personal", "b1"), null);
+});

@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -438,6 +438,58 @@ def _verify_account_rebuild(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[4] = _migration_4
+
+
+def _migration_5(connection: sqlite3.Connection) -> None:
+    """Review state for staged rows: account assignment, corrections, confirmations and status.
+
+    Additive only. A missing review row means "pending, nothing assigned or corrected", so no rows are
+    created for existing data. Staged values in ``import_records`` are never changed; corrections are kept
+    here as overrides beside them.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        CREATE TABLE import_record_reviews (
+            record_id TEXT PRIMARY KEY REFERENCES import_records(id) ON DELETE RESTRICT,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            account_id TEXT,
+            transaction_date TEXT CHECK (transaction_date IS NULL OR (length(transaction_date) = 10 AND date(transaction_date) = transaction_date)),
+            description TEXT CHECK (description IS NULL OR length(trim(description)) BETWEEN 1 AND 500),
+            direction TEXT CHECK (direction IS NULL OR direction IN ('debit', 'credit')),
+            amount_minor INTEGER CHECK (amount_minor IS NULL OR (typeof(amount_minor) = 'integer' AND amount_minor > 0)),
+            currency TEXT CHECK (currency IS NULL OR (length(currency) = 3 AND currency GLOB '[A-Z][A-Z][A-Z]')),
+            overlap_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (overlap_confirmed IN (0, 1)),
+            cross_scope_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (cross_scope_confirmed IN (0, 1)),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'excluded', 'posted')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            -- A staged row can only be assigned an account of its own scope.
+            FOREIGN KEY(account_id, scope_id) REFERENCES bank_accounts(id, scope_id) ON DELETE RESTRICT
+        );
+        CREATE INDEX import_record_reviews_account_idx ON import_record_reviews(account_id);
+
+        CREATE TRIGGER import_record_reviews_scope_insert BEFORE INSERT ON import_record_reviews BEGIN
+            SELECT RAISE(ABORT, 'review scope must match the staged row scope')
+            WHERE NOT EXISTS (SELECT 1 FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id
+                              JOIN import_batches b ON b.id = f.batch_id
+                              WHERE r.id = NEW.record_id AND b.scope_id = NEW.scope_id);
+        END;
+        CREATE TRIGGER import_record_reviews_scope_immutable BEFORE UPDATE OF record_id, scope_id ON import_record_reviews
+        WHEN NEW.record_id IS NOT OLD.record_id OR NEW.scope_id IS NOT OLD.scope_id BEGIN
+            SELECT RAISE(ABORT, 'review record and scope are immutable');
+        END;
+        """
+    )
+    _verify_review_schema(connection)
+
+
+def _verify_review_schema(connection: sqlite3.Connection) -> None:
+    violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+    if violations:
+        raise RuntimeError(f"migration 5 produced {len(violations)} foreign-key violations")
+
+
+_MIGRATIONS[5] = _migration_5
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

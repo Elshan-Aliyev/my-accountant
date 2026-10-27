@@ -264,3 +264,52 @@ Fault-injection tests in `backend/tests/test_recovery_safety.py` (12 cases, dete
 - There is no reactivation operation.
 - Only the 7 currencies the importer recognises are accepted.
 - Accounts are not yet linked to staged rows or statement identifiers (Increment 5).
+
+## Increment 5 — Staged-row account assignment, corrections and validation gate (2026-10-27, awaiting review)
+
+**No posting occurred and none is implemented.** No code writes to `transactions`.
+
+**Migration 5 (additive; `_migration_5` in `backend/accounting/db.py`).** Staged rows (`import_records`) have no scope column and nowhere to keep an account or corrections, so a schema change was needed. Migration 5 adds `import_record_reviews`, with no rebuild:
+- One row per reviewed staged row: `record_id` (PK, FK to the row), `scope_id`, `account_id`, overrides `transaction_date` / `description` / `direction` / `amount_minor` / `currency`, `overlap_confirmed`, `cross_scope_confirmed`, `status` (`pending` / `excluded` / `posted`), and timestamps. Each column has a CHECK (valid ISO date, 1–500-char description, debit/credit, positive integer cents, `[A-Z]{3}`, 0/1 flags, known statuses).
+- `FOREIGN KEY(account_id, scope_id) REFERENCES bank_accounts(id, scope_id)`: the database rejects another scope's account.
+- Triggers: a review's `scope_id` must equal the staged row's batch scope, and `record_id`/`scope_id` are immutable.
+- A missing review row means "pending, nothing assigned or corrected", so no rows are created for existing data. Staged values in `import_records` are never modified.
+- The standard verified pre-migration backup (`pre-v5`) and fail-closed rollback apply. Migrations 1–4 are unchanged.
+
+**API (`backend/accounting/staging.py`, routes in `main.py`)**
+- `PATCH /scopes/{scope_id}/imports/records/{record_id}/review`. Fields: `account_id`, `transaction_date`, `description`, `direction`, `amount_minor`, `currency`, `overlap_confirmed`, `cross_scope_confirmed` and `excluded`. An omitted field is unchanged; `null` clears an override or the account. Unknown fields (scope, status, staged values, provenance) → 422.
+  - The account must exist in the row's scope (otherwise the generic 404) and be active (409).
+  - A posted row → 409, and a batch still processing → 409.
+  - A no-op writes nothing. Each real change writes the review and one `staged_row_reviewed` audit event in a single transaction. The event records changed field names, scope, batch, account ID and flags, but no dates, amounts or descriptions.
+- `GET /scopes/{scope_id}/imports/{batch_id}/validation` returns `ready`, `counts` (rows, excluded, posted, ready, needs_attention), `batch_findings`, the first 200 rows needing attention with their findings, and `rows_truncated`.
+- Record list and record detail payloads now include `review`, `effective` values, `findings` and `eligible`.
+- Unknown scope, unknown row and another scope's row or batch all return the identical `404 {"detail": "Import resource not found"}`.
+
+**Validation rules** (effective value = override if set, else the staged value; computed only from database state, so the same state gives the same findings):
+- Account: `account_missing`, `account_inactive`, `account_currency_mismatch`.
+- Date: `date_missing`, `date_invalid`; `date_needs_review` while a date-class parser reason exists and no date override is set.
+- `description_missing`.
+- Amount: `amount_missing`, `amount_invalid` (≤ 0), `direction_missing`; `amount_needs_review` while an amount- or direction-class reason exists and the direction has not been set explicitly. An unsigned PDF amount's magnitude is used once a direction is chosen.
+- Currency: `currency_missing`, `currency_unsupported`; `currency_needs_review` for currency-class reasons.
+- Overlap: `overlap_unconfirmed` for parser overlap candidates **and** for corrections that make a row match a row from another document (the importer's fingerprint rule).
+- `cross_scope_unconfirmed` (resolved by explicit confirmation).
+- `not_a_transaction` (unrecognised columns, unreadable or OCR-unavailable pages; resolved only by excluding).
+- `unknown_review_reason` (fail closed).
+- `evidence_not_recorded` (no committed `import_evidence_preserved` event for the source document, for example rows imported before Increment 3).
+- HST: staged rows carry no tax fields. Per the established convention, HST treatment will be `undetermined` at posting, so there is nothing to validate or correct yet.
+- Excluded and posted rows produce no findings. Batch findings: `batch_processing`, `files_need_retry`, `files_not_processed`, `no_rows_to_post`.
+
+**Correction fields supported:** account, date, description, direction, amount, currency, overlap confirmation, cross-scope confirmation, and exclusion/inclusion. **Not correctable:** payment source and statement account identifier (not used by the gate). HST fields do not exist on staged rows yet.
+
+**UI:** in the batch detail, a "Check readiness" button shows the summary, batch blockers and up to five rows that need attention. Each row shows its account and status (Ready / Excluded / Posted / N to resolve). Selecting a row adds a "Review and correct" panel under the evidence card, with an account selector (active accounts of the current scope only), date, description, direction, amount and currency fields, confirm-overlap / confirm-scope / exclude buttons, and readable errors. Responses are applied only if the same scope and batch are still shown, and switching scope clears the review state.
+
+**Evidence**
+- pytest: 197 passed (161 + 5 migration-5 + 31 staged-review), 1 warning (Starlette `httpx`, unchanged). Subsets: review 36; migrations 3–4 + accounts + cross-scope 43; scope API + audit 21; backup + recovery + evidence 59; runtime/imports/schema/packaging 38. `test_migration_4.py` now derives the latest version from `SCHEMA_VERSION`.
+- Frontend 15/15 (11 + 4). `npm run build` (`tsc -b`) OK. `compileall` clean. `cargo test` 2 passed.
+- Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged.
+
+**Known limitations**
+- The review panel has not been rendered in the desktop app (the dev shell would open the live database); check in Increment 9. Frontend tests cover the helper logic, not React rendering.
+- The corrected-overlap check compares a corrected row with other rows' *staged* fingerprints, not with their corrections.
+- Validation lists at most 200 rows needing attention (with a count); there is no bulk assignment of one account to many rows.
+- Evidence presence is checked from the audit record. The file's hash is to be re-verified at posting (Increment 6).

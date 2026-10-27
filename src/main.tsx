@@ -4,6 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
+import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import "./styles.css";
 
 type Scope = { id: string; name: string; scope_type: "personal" | "business" };
@@ -33,19 +34,13 @@ type ImportBatch = {
   retryable_file_count?: number;
   files?: ImportFile[];
 };
-type StagedRecord = {
-  id: string;
+type StagedRecord = ReviewedRecord & {
   document_id: string;
   file_name: string;
   sha256: string;
   source_locator: string;
   extracted_text: string;
   raw_source_values: unknown;
-  transaction_date: string | null;
-  description: string | null;
-  debit_minor: number | null;
-  credit_minor: number | null;
-  currency: string | null;
   extraction_method: string;
   review_reasons: string[];
   needs_review: boolean;
@@ -127,6 +122,12 @@ function App() {
   const [editing, setEditing] = useState<{ id: string; name: string; account_type: AccountType } | null>(null);
   const [accountMessage, setAccountMessage] = useState("");
   const [accountBusy, setAccountBusy] = useState(false);
+  const [reviewForm, setReviewForm] = useState<ReviewForm | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState("");
+  const [validation, setValidation] = useState<ValidationResult | null>(null);
+  // What is on screen right now; responses for anything else are dropped.
+  const shown = useRef({ scope: "", batch: "" });
   const accountsLoader = useRef<HistoryLoader | null>(null);
   if (!accountsLoader.current) {
     // Same stale-response protection as import history: only the current scope's newest list is shown.
@@ -234,6 +235,49 @@ function App() {
     setRecordPageNumber(page);
     setOverlaps(overlapRows);
     setSelectedRecord(null);
+    setReviewForm(null);
+    setReviewMessage("");
+    setValidation(null);
+  };
+
+  const checkReadiness = async () => {
+    if (!activeBatch) return;
+    const { scope_id: scope, id: batch } = activeBatch;
+    try {
+      const result = await request<ValidationResult>(backendConfig, `/scopes/${encodeURIComponent(scope)}/imports/${encodeURIComponent(batch)}/validation`);
+      if (shown.current.scope === scope && shown.current.batch === batch) setValidation(result);
+    } catch (reason) {
+      if (shown.current.scope === scope && shown.current.batch === batch) setReviewMessage(reason instanceof Error ? reason.message : "Readiness could not be checked.");
+    }
+  };
+
+  const saveReview = async (extra: Record<string, boolean> = {}) => {
+    if (!activeBatch || !selectedRecord || !reviewForm) return;
+    let patch: Record<string, string | number | boolean | null>;
+    try {
+      patch = { ...buildReviewPatch(selectedRecord, reviewForm), ...extra };
+    } catch (reason) {
+      return setReviewMessage(reason instanceof Error ? reason.message : "Check the entered values.");
+    }
+    if (!Object.keys(patch).length) return setReviewMessage("No changes to save.");
+    const { scope_id: scope, id: batch } = activeBatch;
+    setReviewBusy(true);
+    setReviewMessage("");
+    try {
+      const saved = await request<StagedRecord>(backendConfig,
+        `/scopes/${encodeURIComponent(scope)}/imports/records/${encodeURIComponent(selectedRecord.id)}/review`,
+        { method: "PATCH", body: JSON.stringify(patch) });
+      if (shown.current.scope !== scope || shown.current.batch !== batch) return;
+      setSelectedRecord(saved);
+      setReviewForm(reviewFormFrom(saved));
+      setRecordPage((page) => applyRecordUpdate(page, saved, scope, batch));
+      setReviewMessage(saved.eligible ? "Saved. This row is ready." : "Saved. See what still needs attention.");
+      if (validation) await checkReadiness();
+    } catch (reason) {
+      setReviewMessage(reason instanceof Error ? reason.message : "The row could not be saved.");
+    } finally {
+      setReviewBusy(false);
+    }
   };
 
   const restartBackend = async () => {
@@ -333,7 +377,10 @@ function App() {
         backendConfig,
         `/scopes/${encodeURIComponent(activeBatch.scope_id)}/imports/records/${encodeURIComponent(id)}`,
       );
+      if (shown.current.scope !== activeBatch.scope_id || shown.current.batch !== activeBatch.id) return;
       setSelectedRecord(record);
+      setReviewForm(reviewFormFrom(record));
+      setReviewMessage("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Evidence could not be loaded.");
     }
@@ -372,8 +419,12 @@ function App() {
     setError("");
     setEditing(null);
     setAccountMessage("");
+    setReviewForm(null);
+    setReviewMessage("");
+    setValidation(null);
   };
 
+  shown.current = { scope: scopeId, batch: activeBatch?.scope_id === scopeId ? activeBatch.id : "" };
   const selectedScope = scopes.find((scope) => scope.id === scopeId);
   // Render-time guard: a list is only shown for the scope it was loaded for.
   const visibleHistory = history.scopeId === scopeId ? history.items : [];
@@ -533,6 +584,16 @@ function App() {
                   <div className="review-section">
                     <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className="not-posted-pill">NOT POSTED</span></div>
                     <div className="review-toolbar"><label htmlFor="review-filter">Show rows</label><select id="review-filter" value={reviewFilter} onChange={(event) => void changeReviewFilter(event.target.value)}><option value="all">All rows</option><option value="needs_review">Needs review</option><option value="clear">No parser warnings</option></select><span>{recordPage?.total ?? 0} rows</span></div>
+                    <div className="readiness-bar">
+                      <button className="subtle-button" onClick={() => void checkReadiness()} disabled={busy || reviewBusy}>Check readiness</button>
+                      {validation && <span className={validation.ready ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
+                    </div>
+                    {validation && validation.rows.length > 0 && (
+                      <ul className="readiness-list">
+                        {validation.rows.slice(0, 5).map((row) => <li key={row.record_id}><button className="subtle-button" onClick={() => void openRecord(row.record_id)}>{row.source_locator}</button> {row.findings.map((finding) => finding.message).join(" ")}</li>)}
+                        {validation.counts.needs_attention > 5 && <li>…and {validation.counts.needs_attention - 5} more rows.</li>}
+                      </ul>
+                    )}
                     <div className="record-list">
                       {(recordPage?.items ?? []).map((record) => {
                         const isDebit = record.debit_minor !== null;
@@ -540,15 +601,48 @@ function App() {
                         const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.currency ?? "currency unknown"}`;
                         return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
                           <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
-                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator}</small></span>
+                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"}</small></span>
                           <span className="record-amount">{amount}</span>
                           <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{record.needs_review ? record.review_reasons.map((reason) => reason.replace(/_/g, " ")).join(", ") : "No parser warnings"}</span>
+                          <span className={`review-badge ${record.review.status === "excluded" ? "clear-review" : record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
                         </button>;
                       })}
                       {!recordPage?.items.length && <div className="detail-empty">No staged rows match this filter.</div>}
                     </div>
                     <div className="pagination-row"><span>Page {recordPage?.page ?? 1} of {Math.max(1, Math.ceil((recordPage?.total ?? 0) / (recordPage?.page_size ?? 25)))}</span><div><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber - 1)} disabled={recordPageNumber <= 1}>Previous</button><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber + 1)} disabled={!recordPage || recordPageNumber * recordPage.page_size >= recordPage.total}>Next</button></div></div>
                     {selectedRecord && <section className="evidence-card"><div className="evidence-heading"><div><span className="eyebrow">SOURCE EVIDENCE</span><h4>{selectedRecord.file_name} · {selectedRecord.source_locator}</h4></div><span className={`status-pill status-${selectedRecord.source_status}`}>{selectedRecord.source_status === "available" ? "Source hash verified" : `Source ${selectedRecord.source_status}`}</span></div><p className="evidence-text">{selectedRecord.extracted_text || "No source text was extracted for this record."}</p><div className="evidence-meta"><span>Method: {selectedRecord.extraction_method}</span><span>SHA-256: {selectedRecord.sha256}</span><span>Document ID: {selectedRecord.document_id}</span></div><details><summary>Raw source values</summary><pre>{JSON.stringify(selectedRecord.raw_source_values, null, 2)}</pre></details></section>}
+                    {selectedRecord && reviewForm && (() => {
+                      const locked = selectedRecord.review.status === "posted" || reviewBusy;
+                      const excluded = selectedRecord.review.status === "excluded";
+                      const active = visibleAccounts.filter((item) => item.is_active);
+                      const needsOverlap = selectedRecord.findings.some((f) => f.code === "overlap_unconfirmed") || selectedRecord.review.overlap_confirmed;
+                      const needsCrossScope = selectedRecord.review_reasons.includes("cross_scope_duplicate");
+                      const staged = selectedRecord.effective;
+                      return <section className="review-card">
+                        <div className="evidence-heading"><div><span className="eyebrow">REVIEW AND CORRECT</span><h4>{excluded ? "Excluded from posting" : selectedRecord.eligible ? "Ready for posting" : "Needs attention"}</h4></div><span className="not-posted-pill">NOT POSTED</span></div>
+                        {selectedRecord.findings.length > 0 && <ul className="finding-list">{selectedRecord.findings.map((finding) => <li key={finding.code}>{finding.message}</li>)}</ul>}
+                        <p className="review-hint">Leave a field empty to keep the value read from the file{staged.amount_minor !== null ? ` (amount ${formatMinor(staged.amount_minor)})` : ""}. The original extraction is never changed.</p>
+                        <div className="account-form">
+                          <label>Account<select value={reviewForm.account_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, account_id: event.target.value })}>
+                            <option value="">No account</option>
+                            {active.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
+                            {reviewForm.account_id && !active.some((item) => item.id === reviewForm.account_id) && <option value={reviewForm.account_id}>{selectedRecord.review.account_name ?? "Assigned account"} (inactive)</option>}
+                          </select></label>
+                          <label>Date<input value={reviewForm.transaction_date} placeholder={selectedRecord.transaction_date ?? "YYYY-MM-DD"} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, transaction_date: event.target.value })} /></label>
+                          <label>Description<input value={reviewForm.description} placeholder={selectedRecord.description ?? ""} maxLength={500} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, description: event.target.value })} /></label>
+                          <label>Direction<select value={reviewForm.direction} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, direction: event.target.value as ReviewForm["direction"] })}><option value="">From file{staged.direction ? ` (${staged.direction})` : ""}</option><option value="debit">Money out (debit)</option><option value="credit">Money in (credit)</option></select></label>
+                          <label>Amount<input value={reviewForm.amount} placeholder="0.00" inputMode="decimal" disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, amount: event.target.value })} /></label>
+                          <label>Currency<select value={reviewForm.currency} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, currency: event.target.value })}><option value="">From file{selectedRecord.currency ? ` (${selectedRecord.currency})` : ""}</option>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+                        </div>
+                        <div className="review-actions">
+                          <button className="primary-button" onClick={() => void saveReview()} disabled={locked}>Save</button>
+                          {needsOverlap && !selectedRecord.review.overlap_confirmed && <button className="subtle-button" onClick={() => void saveReview({ overlap_confirmed: true })} disabled={locked}>Confirm it is a separate transaction</button>}
+                          {needsCrossScope && !selectedRecord.review.cross_scope_confirmed && <button className="subtle-button" onClick={() => void saveReview({ cross_scope_confirmed: true })} disabled={locked}>Confirm it belongs to this scope</button>}
+                          <button className="subtle-button" onClick={() => void saveReview({ excluded: !excluded })} disabled={locked}>{excluded ? "Include in posting" : "Exclude from posting"}</button>
+                        </div>
+                        {reviewMessage && <div className="notice account-notice">{reviewMessage}</div>}
+                      </section>;
+                    })()}
                   </div>
                   <div className="review-section overlap-section"><div className="review-section-heading"><div><span className="eyebrow">DUPLICATE REVIEW</span><h3>Possible overlapping transactions</h3></div><span>{overlaps.length} candidates</span></div>{overlaps.length ? overlaps.map((overlap) => <div className="overlap-row" key={overlap.candidate_id}><div><strong>{overlap.record_file_name} · {overlap.record_locator}</strong><small>Matches {overlap.other_file_name} · {overlap.other_locator}</small><small>{overlap.match_reason.replace(/_/g, " ")}</small></div><button className="subtle-button" onClick={() => void openRecord(overlap.record_id)}>Inspect first row</button><button className="subtle-button" onClick={() => void openRecord(overlap.other_record_id)}>Inspect match</button></div>) : <div className="detail-empty">No overlap candidates in this batch.</div>}</div>
                 </>

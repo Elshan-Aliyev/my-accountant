@@ -88,6 +88,13 @@ h1 { font: 700 30px 'Segoe UI', sans-serif; letter-spacing: -1px; margin-top: 8p
 .account-row.inactive { opacity: .6; }
 .account-name { display: grid; gap: 2px; flex: 1; }
 .account-name small { color: var(--muted); font-size: 10px; }
+.readiness-bar { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 10px; }
+.readiness-ok { color: var(--green); font-weight: 600; }
+.readiness-blocked { color: #9b4f3f; }
+.readiness-list, .finding-list { margin: 4px 0 10px; padding-left: 18px; color: #9b4f3f; font-size: 10px; }
+.review-card { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; background: #fbfcfb; }
+.review-hint { color: var(--muted); font-size: 10px; margin: 6px 0 10px; }
+.review-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
 .section-heading-row { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
 .section-heading-row h2 { margin-top: 5px; }
 .subtle-button { background: transparent; border: 0; color: #668071; font-size: 10px; padding: 6px 3px; }

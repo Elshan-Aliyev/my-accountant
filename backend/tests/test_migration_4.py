@@ -51,7 +51,7 @@ def test_fresh_database_reaches_version_4_with_account_model():
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     migrate(connection)
-    assert db.SCHEMA_VERSION == 4 and versions(connection) == [1, 2, 3, 4]
+    assert db.SCHEMA_VERSION >= 4 and versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     columns = {r[1]: r for r in connection.execute("PRAGMA table_info(bank_accounts)")}
     assert {"id", "scope_id", "name", "name_key", "account_type", "currency", "is_active", "created_at", "updated_at"} <= set(columns)
     assert columns["account_identifier"][3] == 0  # no longer required: no account numbers are needed
@@ -68,8 +68,8 @@ def test_populated_version_3_database_migrates_without_changing_other_data(tmp_p
     untouched = ("import_batches", "import_batch_files", "import_records", "source_documents", "transactions", "accounting_scopes")
     before = {table: rows(connection, table) for table in untouched}
     migrate(connection, backup_dir=tmp_path / "backups")
-    assert versions(connection) == [1, 2, 3, 4]
-    assert len(list((tmp_path / "backups").glob("*pre-v4*.json"))) == 1
+    assert versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
+    assert len(list((tmp_path / "backups").glob(f"*pre-v{db.SCHEMA_VERSION}*.json"))) == 1
     assert {table: rows(connection, table) for table in untouched} == before
     account = connection.execute("SELECT * FROM bank_accounts").fetchone()
     assert (account["id"], account["scope_id"], account["name"], account["name_key"], account["account_type"],
@@ -155,5 +155,5 @@ def test_recovery_sets_work_on_the_version_4_schema(tmp_path, monkeypatch):
     migrate(connection, backup_dir=tmp_path / "backups")
     connection.close()
     manifest = create_recovery_set(path, tmp_path / "evidence", tmp_path / "sets", "v4")
-    assert manifest["database"]["schema_versions"] == [1, 2, 3, 4]
+    assert manifest["database"]["schema_versions"] == list(range(1, db.SCHEMA_VERSION + 1))
     assert verify_recovery_set(tmp_path / "sets" / manifest["set_name"])["status"] == "verified"

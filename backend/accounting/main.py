@@ -11,7 +11,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from accounting.accounts import (
     AccountError,
@@ -22,6 +22,7 @@ from accounting.accounts import (
     update_account,
 )
 from accounting.db import connect, migrate
+from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
 from accounting.imports import (
     NOT_FOUND,
     ImportErrorDetail,
@@ -146,6 +147,51 @@ class AccountUpdate(BaseModel):
         return changes
 
 
+def _valid_iso_date(value: str | None) -> str | None:
+    from datetime import date
+
+    if value is None:
+        return None
+    try:
+        if len(value) != 10 or date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+    except ValueError:
+        raise ValueError("Enter the date as YYYY-MM-DD.") from None
+    return value
+
+
+def _valid_description(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = " ".join(value.split())
+    if not 1 <= len(cleaned) <= 500 or any(ord(ch) < 32 and ch not in "\t\n\r" for ch in value):
+        raise ValueError("Enter a description of 1 to 500 characters.")
+    return cleaned
+
+
+class ReviewUpdate(BaseModel):
+    """Changes to one staged row's review. Omitted fields are unchanged; null clears a correction."""
+
+    model_config = ConfigDict(extra="forbid")
+    account_id: str | None = Field(default=None, min_length=1, max_length=100)
+    transaction_date: str | None = None
+    description: str | None = None
+    direction: Literal["debit", "credit"] | None = None
+    amount_minor: StrictInt | None = Field(default=None, gt=0, le=10**13)
+    currency: Currency | None = None
+    overlap_confirmed: StrictBool = False
+    cross_scope_confirmed: StrictBool = False
+    excluded: StrictBool = False
+
+    _date = field_validator("transaction_date")(_valid_iso_date)
+    _description = field_validator("description")(_valid_description)
+
+    def changes(self) -> dict:
+        if not self.model_fields_set:
+            raise ValueError("Nothing to change.")
+        return {name: getattr(self, name) for name in self.model_fields_set}
+
+
 def _http_error(exc: ImportErrorDetail, status_code: int) -> HTTPException:
     """Unknown scopes and IDs from other scopes always map to the same 404 body."""
     if str(exc) == NOT_FOUND:
@@ -211,7 +257,9 @@ def get_batch_records(
 ) -> dict:
     try:
         with _connection() as connection:
-            return list_batch_records(connection, scope_id, batch_id, page, page_size, review_status, review_reason)
+            page_data = list_batch_records(connection, scope_id, batch_id, page, page_size, review_status, review_reason)
+            page_data["items"] = decorate_records(connection, scope_id, page_data["items"])
+            return page_data
     except ImportErrorDetail as exc:
         raise _http_error(exc, 404) from exc
 
@@ -220,7 +268,34 @@ def get_batch_records(
 def get_record_evidence(scope_id: str, record_id: str) -> dict:
     try:
         with _connection() as connection:
-            return get_scoped_record(connection, scope_id, record_id)
+            return decorate_records(connection, scope_id, [get_scoped_record(connection, scope_id, record_id)])[0]
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
+
+
+@app.patch("/scopes/{scope_id}/imports/records/{record_id}/review")
+def review_staged_record(scope_id: str, record_id: str, request: ReviewUpdate) -> dict:
+    """Assign an account, correct values, confirm flags or exclude one staged row. Never posts."""
+    try:
+        changes = request.changes()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        with _connection() as connection:
+            apply_review(connection, scope_id, record_id, changes)
+            return decorate_records(connection, scope_id, [get_scoped_record(connection, scope_id, record_id)])[0]
+    except ReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
+
+
+@app.get("/scopes/{scope_id}/imports/{batch_id}/validation")
+def get_batch_validation(scope_id: str, batch_id: str) -> dict:
+    """Posting-eligibility report for a batch. Read-only."""
+    try:
+        with _connection() as connection:
+            return validate_batch(connection, scope_id, batch_id)
     except ImportErrorDetail as exc:
         raise _http_error(exc, 404) from exc
 
