@@ -41,6 +41,15 @@ def database_path() -> Path:
     return path
 
 
+def backup_directory(db_path: Path) -> Path:
+    """Where pre-migration backups go: outside the app-data folder when the platform allows it."""
+    if value := os.environ.get("ACCOUNTING_BACKUP_DIR"):
+        return Path(value).expanduser().resolve()
+    if local_app_data := os.environ.get("LOCALAPPDATA"):
+        return Path(local_app_data) / "Accounting Intelligence Backups" / "pre-migration"
+    return db_path.parent / "backups"
+
+
 def require_local_token(authorization: str | None = Header(default=None)) -> None:
     expected = os.environ.get("ACCOUNTING_API_TOKEN", "")
     if not expected:
@@ -56,7 +65,7 @@ async def lifespan(_: FastAPI):
     instance_lock = acquire_instance_lock(db_path.with_name("backend.instance.lock"))
     connection = connect(db_path)
     try:
-        migrate(connection)
+        migrate(connection, backup_dir=backup_directory(db_path))
         recover_interrupted_batches(connection)
     finally:
         connection.close()

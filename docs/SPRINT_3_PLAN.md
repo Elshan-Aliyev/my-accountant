@@ -194,10 +194,10 @@ Each increment ends with the full backend suite green; the frontend increments a
 | # | Increment | Tests that must be written first |
 | --- | --- | --- |
 | 0 | **Housekeeping (approval needed):** commit the Sprint 2 baseline on a branch; align versions to `0.2.0`, including the FastAPI string; optionally pin Python dependencies | Existing 38 + 2 Rust tests green |
-| 1 | **G1 scope-aware duplicates:** same file and same scope → `duplicate` (unchanged); same file previously imported only in another scope → file status `review`, `error_code='imported_in_other_scope'`, records parsed and staged. `source_documents` stays global (content-addressed). | `test_same_file_in_other_scope_is_staged_for_review`, `test_same_file_same_scope_still_duplicate`, probe scenario as a regression test |
+| 1 | **G1 scope-aware duplicates — implemented as migration 3 (approved 2026-10-27).** `source_documents` is rebuilt with `scope_id` and `UNIQUE(scope_id, sha256)`. Triggers stop batch files from referencing another scope's document or `duplicate_of` row, and make batch/document scope immutable. Same file and same scope → `duplicate` (unchanged). Same hash only in another scope → own document row, rows staged, file `review` with `error_code='cross_scope_duplicate'` and the neutral message "This file requires review before it can be imported in this accounting scope." A minimal verified pre-migration backup (SQLite backup API, integrity, FK, counts, manifest) is required before upgrading any existing database. Legacy files skipped only because another scope had the hash are repaired to `failed`/retryable (earliest per scope; later ones stay duplicates of it). | `backend/tests/test_cross_scope.py`, `backend/tests/test_migration_3.py` |
 | 2 | **G4/G5 audit and scope:** audit events for `import_scanned`, `import_processed`, `import_retried` (actor `user`, counts in `after_json`). Scope-filtered `GET /scopes/{scope_id}/imports` and `/scopes/{scope_id}/imports/{batch_id}`; the old routes are kept read-only for one release or removed (decision §15). | Audit-count tests; `TestClient` tests: 401 without token, 404 for cross-scope batch |
 | 3 | **G6 pre-migration backup:** before applying any pending migration to a database that has data, write `backups/pre-v{N}-{UTC timestamp}.sqlite3` with the SQLite backup API, verify it with `PRAGMA integrity_check` = `ok` and matching row counts, then migrate. Run `foreign_key_check` after. Any failure → roll back, do not start the service, surface the error in the UI, never auto-restore. | Backup created and verified; corrupt or unwritable backup aborts migration; migration failure leaves the original byte-identical |
-| 4 | **Migration 3 (schema):** see §9 | Forward migration on a copy of a populated v2 DB (synthetic, including the 200k-row backup copy for timing); idempotence; FK and integrity checks |
+| 4 | **Migration 4 (schema):** see §9 (renumbered: migration 3 is now cross-scope isolation) | Forward migration on a copy of a populated v2 DB (synthetic, including the 200k-row backup copy for timing); idempotence; FK and integrity checks |
 | 5 | **Bank accounts:** list distinct staged `account_identifier`s per scope; the user registers or links them to `bank_accounts` (name, currency, kind). No automatic creation. | Scope-isolated CRUD; duplicate identifier per scope rejected (existing UNIQUE) |
 | 6 | **Review decisions and corrections:** per staged row, `pending` → `approved` / `excluded`, with field overrides (date, description, direction, amount, currency, account, overlap resolution). Optimistic concurrency via `version`. Every change writes an audit event with before and after. | Override then audit; stale version → 409; excluded rows never postable |
 | 7 | **Validation gate** (pure function, no I/O): computes effective values and returns `blocking_reasons`. Postable only when the date is valid ISO, exactly one direction is set, amount > 0, currency is present, the account is registered **in the same scope**, every parser reason is resolved by an explicit override or acknowledgement, and any overlap is resolved as `keep`. Confidence is never consulted. | Table-driven tests covering every review reason; a row with "confidence 1.0" but an open reason stays blocked |
@@ -209,7 +209,7 @@ Each increment ends with the full backend suite green; the frontend increments a
 
 ---
 
-## 9. Proposed API and data-model changes (migration 3)
+## 9. Proposed API and data-model changes (migration 4; migration 3 is cross-scope isolation, see §8 Increment 1)
 
 *Proposal only. Nothing is created in this task.*
 
@@ -343,8 +343,8 @@ flowchart LR
 
 | Case | Steps | Pass criteria |
 | --- | --- | --- |
-| S3-A Upgrade + migration | Snapshot the database (counts, integrity) → install the MSI (user approves UAC) → launch | `backups/pre-v3-*.sqlite3` exists with integrity `ok` and the same counts; live DB schema [1,2,3]; all pre-existing counts unchanged; app connects |
-| S3-B Scope-aware duplicates | Import a v3 synthetic CSV under Personal, then the same file under Business | Business: file `review` / `imported_in_other_scope`, rows staged; Personal unchanged |
+| S3-A Upgrade + migration | Snapshot the database (counts, integrity) → install the MSI (user approves UAC) → launch | A verified pre-migration backup (`*-pre-v{N}-*.sqlite3` plus its `.json` manifest) exists in `%LOCALAPPDATA%\Accounting Intelligence Backups\pre-migration` with integrity `ok` and the same counts; live DB schema at the final version; all pre-existing counts unchanged; app connects |
+| S3-B Scope-aware duplicates | Import a v3 synthetic CSV under Personal, then the same file under Business | Business: own document and rows staged, file `review` / `cross_scope_duplicate`, batch `partial`; Personal unchanged; nothing from Personal visible in Business |
 | S3-C Accounts | Register `TEST-003` under Business | Appears only in Business; the Personal list does not show it |
 | S3-D Review and correction | Fix the malformed date, set direction on a PDF row, resolve the overlap as duplicate | Blocking reasons clear only as resolved; one audit event per change (before/after) |
 | S3-E Posting | Post the eligible rows; try to post a blocked row; post the same rows again | Eligible rows posted once; blocked attempt posts nothing; repeat → 409, 0 new rows |
@@ -360,7 +360,7 @@ flowchart LR
 ## 12. Migration, backup, recovery and data separation
 
 - **Before any Sprint 3 install,** take a verified backup (SQLite backup API plus `integrity_check`) of the live database outside the app folder. A Sprint 2.7 backup already exists in the session scratchpad; make a fresh one, because that copy may be cleaned up.
-- **Automatic pre-migration backup** (Increment 3) is mandatory before migration 3 runs on any user database.
+- **Automatic pre-migration backup** is mandatory before any migration runs on an existing database. A minimal version shipped with migration 3 in Increment 1 (`backend/accounting/backup.py`, called from `migrate`); Increment 3 turns it into the reusable backup service.
 - **Failure policy:** migration failure → roll back → service does not start → the UI shows the error and the backup path. **Never auto-restore.** Restore is a documented manual step until a restore feature is built.
 - **Synthetic vs real data.** The release build always uses Tauri's app-data directory, so `ACCOUNTING_APP_DATA_DIR` cannot be overridden in an installed build. Recommended options, in order:
   1. **Archive the synthetic database (needs approval):** close the app → verified backup → *move* (not delete) `accounting.sqlite3` to `%APPDATA%\local.accounting.intelligence\archive\synthetic-acceptance-2026-10-27.sqlite3` → the next launch creates a fresh database for real use. Reversible by moving it back.
@@ -388,7 +388,7 @@ flowchart LR
 1. Increments 1–10 are merged. Increment 11 is merged too if approved; if declined, its absence is documented.
 2. All new behaviour has tests that failed first.
 3. The full suite passes: the existing 38 backend tests plus the new ones, the Rust tests, and frontend tests if Increment 12 is approved.
-4. Migration 3 is verified on a copy of a populated synthetic v2 database. It records counts, integrity and duration, and creates and verifies a pre-migration backup.
+4. Migrations 3 and 4 are verified on a copy of a populated synthetic v2 database. It records counts, integrity and duration, and creates and verifies a pre-migration backup.
 5. A fresh MSI is built from a committed tree, its full SHA-256 is recorded, and its contents are verified (two exes, OpenSSL bundled, no data files).
 6. Installed acceptance cases S3-A … S3-J pass with evidence. S3-K is executed or explicitly marked UNVERIFIED.
 7. 0 transactions are posted without passing the validation gate, 0 duplicate postings occur, and every posting, correction and void has an audit event.
@@ -401,7 +401,7 @@ flowchart LR
 
 1. **Commit the Sprint 2 baseline** (6 modified and 1 new file) on a branch, e.g. `sprint-2-acceptance`, before starting Sprint 3.
 2. **Version bump** to `0.2.0` across manifests, aligning the FastAPI `0.3.0` string.
-3. **Cross-scope duplicate policy:** stage for review with `imported_in_other_scope` (recommended), or block entirely with an explicit message.
+3. **Cross-scope duplicate policy:** *decided* — stage for review with `cross_scope_duplicate` and the neutral message (Increment 1).
 4. **Old unscoped routes** `GET /imports` and `GET /imports/{id}`: remove now, or keep for one release.
 5. **Evidence retention** (Increment 11): copy originals into app data on first posting. This costs disk space and makes evidence durable.
 6. **Posting semantics:** all-or-nothing per request (recommended), and void-only with no re-posting of voided source rows unless explicitly re-opened.

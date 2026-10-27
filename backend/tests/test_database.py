@@ -33,7 +33,7 @@ def test_migration_creates_sprint_one_schema_and_is_idempotent():
         "import_batch_files",
         "import_records",
     } <= tables
-    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations")] == [1, 2]
+    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations")] == [1, 2, 3]
 
 
 def test_sprint_one_database_migrates_forward_without_losing_existing_rows(tmp_path):
@@ -54,8 +54,9 @@ def test_sprint_one_database_migrates_forward_without_losing_existing_rows(tmp_p
     connection.execute("INSERT INTO schema_migrations(version) VALUES (1)")
     connection.commit()
 
-    migrate(connection)
-    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
+    migrate(connection, backup_dir=tmp_path / "backups")
+    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3]
+    assert len(list((tmp_path / "backups").glob("*.json"))) == 1
     preserved = connection.execute(
         "SELECT scope_id,description,original_amount_minor FROM transactions WHERE id='legacy-tx'"
     ).fetchone()

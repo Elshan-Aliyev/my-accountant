@@ -18,6 +18,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterable
 
+from accounting.db import CROSS_SCOPE_ERROR, CROSS_SCOPE_MESSAGE
+
 SUPPORTED = {".csv": "csv", ".xls": "xls", ".xlsx": "xlsx", ".pdf": "pdf", ".jpg": "jpeg", ".jpeg": "jpeg"}
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_ZIP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
@@ -527,15 +529,16 @@ def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> d
                 connection.execute("INSERT INTO import_batch_files(id,batch_id,relative_path,original_path,status,error_code,error_message) VALUES (?,?,?,?,?,?,?)", (file_id,batch_id,relative,str(path),"rejected",rejection,"File was not opened or executed."))
                 continue
             digest = _sha256(path)
-            document = connection.execute("SELECT id FROM source_documents WHERE sha256 = ?", (digest,)).fetchone()
+            # Duplicates are judged within this scope only; another scope's import never suppresses this one.
+            document = connection.execute("SELECT id FROM source_documents WHERE scope_id = ? AND sha256 = ?", (scope_id, digest)).fetchone()
             duplicate_of = None
             if document is None:
                 document_id = _id()
-                connection.execute("INSERT INTO source_documents(id,sha256,file_name,original_path,size_bytes,detected_format) VALUES (?,?,?,?,?,?)", (document_id,digest,path.name,str(path),file_stat.st_size,detected_format))
+                connection.execute("INSERT INTO source_documents(id,scope_id,sha256,file_name,original_path,size_bytes,detected_format) VALUES (?,?,?,?,?,?,?)", (document_id,scope_id,digest,path.name,str(path),file_stat.st_size,detected_format))
                 status = "discovered"
             else:
                 document_id = document["id"]
-                prior = connection.execute("SELECT id FROM import_batch_files WHERE document_id = ? ORDER BY discovered_at LIMIT 1", (document_id,)).fetchone()
+                prior = connection.execute("SELECT id FROM import_batch_files WHERE document_id = ? ORDER BY discovered_at, rowid LIMIT 1", (document_id,)).fetchone()
                 duplicate_of = prior["id"] if prior else None
                 status = "duplicate"
             connection.execute("INSERT INTO import_batch_files(id,batch_id,document_id,duplicate_of,relative_path,original_path,sha256,detected_format,status) VALUES (?,?,?,?,?,?,?,?,?)", (file_id,batch_id,document_id,duplicate_of,relative,str(path),digest,detected_format,status))
@@ -595,11 +598,18 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
         try:
             data = _read_verified(Path(file["original_path"]), file["sha256"])
             records, page_count = _parse_document(file["detected_format"], data)
-            needs_review = not records
+            # Existence-only check: nothing about the other scope's import is read or returned.
+            cross_scope = connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM source_documents WHERE sha256 = ? AND scope_id <> ?)",
+                (file["sha256"], batch["scope_id"]),
+            ).fetchone()[0] == 1
+            needs_review = not records or cross_scope
             for record in records:
                 fingerprint = _overlap_fingerprint(batch["scope_id"], record)
                 record_id = _id()
                 reasons = list(record["review_reasons"])
+                if cross_scope:
+                    reasons.append(CROSS_SCOPE_ERROR)
                 candidates = []
                 if fingerprint:
                     candidates = connection.execute(
@@ -621,7 +631,8 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
                         (_id(), record_id, candidate["id"]),
                     )
             file_status = "review" if needs_review else "parsed"
-            connection.execute("UPDATE import_batch_files SET status=?,record_count=?,error_code=NULL,error_message=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (file_status,len(records),file["id"]))
+            error_code, error_message = (CROSS_SCOPE_ERROR, CROSS_SCOPE_MESSAGE) if cross_scope else (None, None)
+            connection.execute("UPDATE import_batch_files SET status=?,record_count=?,error_code=?,error_message=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (file_status,len(records),error_code,error_message,file["id"]))
             if page_count is not None:
                 connection.execute("UPDATE source_documents SET page_count=? WHERE id=?", (page_count,file["document_id"]))
             connection.execute("RELEASE SAVEPOINT process_import_file")
@@ -694,8 +705,9 @@ def list_batch_documents(connection: sqlite3.Connection, scope_id: str, batch_id
     rows = connection.execute(
         "SELECT f.id AS batch_file_id,f.relative_path,f.status AS file_status,f.error_code,f.error_message,"
         "f.record_count,f.duplicate_of,d.id AS document_id,d.file_name,d.sha256,d.detected_format,d.size_bytes,d.page_count "
-        "FROM import_batch_files f LEFT JOIN source_documents d ON d.id=f.document_id "
-        "WHERE f.batch_id=? ORDER BY f.relative_path", (batch_id,)
+        "FROM import_batch_files f JOIN import_batches b ON b.id=f.batch_id "
+        "LEFT JOIN source_documents d ON d.id=f.document_id AND d.scope_id=b.scope_id "
+        "WHERE f.batch_id=? AND b.scope_id=? ORDER BY f.relative_path", (batch_id, scope_id)
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -735,7 +747,7 @@ _RECORD_SELECT = (
     "f.detected_format,d.file_name FROM import_records r "
     "JOIN import_batch_files f ON f.id=r.batch_file_id "
     "JOIN import_batches b ON b.id=f.batch_id "
-    "JOIN source_documents d ON d.id=f.document_id "
+    "JOIN source_documents d ON d.id=f.document_id AND d.scope_id=b.scope_id "
 )
 
 
@@ -787,9 +799,9 @@ def list_overlap_candidates(connection: sqlite3.Connection, scope_id: str, batch
         "other_file.document_id AS other_document_id,od.file_name AS other_file_name,od.sha256 AS other_sha256 "
         "FROM import_record_overlap_candidates c JOIN import_records r ON r.id=c.record_id "
         "JOIN import_batch_files rf ON rf.id=r.batch_file_id JOIN import_batches rb ON rb.id=rf.batch_id "
-        "JOIN source_documents rd ON rd.id=rf.document_id "
+        "JOIN source_documents rd ON rd.id=rf.document_id AND rd.scope_id=rb.scope_id "
         "JOIN import_records o ON o.id=c.candidate_record_id JOIN import_batch_files other_file ON other_file.id=o.batch_file_id "
-        "JOIN import_batches ob ON ob.id=other_file.batch_id JOIN source_documents od ON od.id=other_file.document_id "
+        "JOIN import_batches ob ON ob.id=other_file.batch_id JOIN source_documents od ON od.id=other_file.document_id AND od.scope_id=ob.scope_id "
         "WHERE rb.id=? AND rb.scope_id=? AND ob.scope_id=? ORDER BY c.created_at,c.id",
         (batch_id, scope_id, scope_id),
     ).fetchall()

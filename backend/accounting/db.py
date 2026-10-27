@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
+import uuid
 from pathlib import Path
 from typing import Callable
 
-SCHEMA_VERSION = 2
+from accounting.backup import create_verified_backup
+
+SCHEMA_VERSION = 3
+CROSS_SCOPE_ERROR = "cross_scope_duplicate"
+CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
 
 def _migration_1(connection: sqlite3.Connection) -> None:
@@ -195,6 +202,168 @@ def _migration_2(connection: sqlite3.Connection) -> None:
 
 _MIGRATIONS[2] = _migration_2
 
+_SCOPE_TRIGGER_BODY = """
+    SELECT RAISE(ABORT, 'source document belongs to another accounting scope')
+    WHERE NEW.document_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM source_documents d JOIN import_batches b ON b.id = NEW.batch_id
+        WHERE d.id = NEW.document_id AND d.scope_id = b.scope_id);
+    SELECT RAISE(ABORT, 'duplicate reference belongs to another accounting scope')
+    WHERE NEW.duplicate_of IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM import_batch_files p
+        JOIN import_batches pb ON pb.id = p.batch_id
+        JOIN import_batches b ON b.id = NEW.batch_id
+        WHERE p.id = NEW.duplicate_of AND pb.scope_id = b.scope_id);
+"""
+
+
+def _file_name(path: str) -> str:
+    return re.split(r"[\\/]", path)[-1] or path
+
+
+def _migration_3(connection: sqlite3.Connection) -> None:
+    """Give each accounting scope its own source-document identity (table rebuild).
+
+    Runs with foreign-key enforcement switched off by ``migrate`` and inside one write transaction,
+    following SQLite's documented table-rebuild procedure.
+    """
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute(
+        """CREATE TABLE source_documents_v3 (
+            id TEXT PRIMARY KEY,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+            file_name TEXT NOT NULL,
+            original_path TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+            detected_format TEXT NOT NULL CHECK (detected_format IN ('csv', 'xls', 'xlsx', 'pdf', 'jpeg')),
+            page_count INTEGER CHECK (page_count IS NULL OR page_count >= 0),
+            first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            UNIQUE(scope_id, sha256),
+            UNIQUE(id, scope_id)
+        )"""
+    )
+    documents = connection.execute(
+        "SELECT id,sha256,file_name,original_path,size_bytes,detected_format,page_count,first_seen_at "
+        "FROM source_documents ORDER BY rowid"
+    ).fetchall()
+    for doc_id, sha256, file_name, original_path, size_bytes, detected_format, page_count, first_seen_at in documents:
+        references = connection.execute(
+            "SELECT b.scope_id, f.original_path, f.discovered_at FROM import_batch_files f "
+            "JOIN import_batches b ON b.id = f.batch_id WHERE f.document_id = ? "
+            "ORDER BY f.discovered_at, b.created_at, f.rowid",
+            (doc_id,),
+        ).fetchall()
+        if not references:
+            raise RuntimeError(
+                f"Source document {doc_id} has no import reference, so its accounting scope cannot be "
+                "determined; migration 3 needs manual review"
+            )
+        owner_scope = references[0][0]
+        connection.execute(
+            "INSERT INTO source_documents_v3(id,scope_id,sha256,file_name,original_path,size_bytes,detected_format,page_count,first_seen_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (doc_id, owner_scope, sha256, file_name, original_path, size_bytes, detected_format, page_count, first_seen_at),
+        )
+        copied = {owner_scope}
+        for scope_id, reference_path, discovered_at in references:
+            if scope_id in copied:
+                continue
+            copied.add(scope_id)
+            scoped_id = str(uuid.uuid4())
+            # The other scope gets its own document row built only from its own batch-file provenance.
+            connection.execute(
+                "INSERT INTO source_documents_v3(id,scope_id,sha256,file_name,original_path,size_bytes,detected_format,page_count,first_seen_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (scoped_id, scope_id, sha256, _file_name(reference_path), reference_path, size_bytes, detected_format, page_count, discovered_at),
+            )
+            connection.execute(
+                "UPDATE import_batch_files SET document_id = ? WHERE document_id = ? "
+                "AND batch_id IN (SELECT id FROM import_batches WHERE scope_id = ?)",
+                (scoped_id, doc_id, scope_id),
+            )
+    connection.execute("DROP TABLE source_documents")
+    connection.execute("ALTER TABLE source_documents_v3 RENAME TO source_documents")
+    connection.execute("CREATE INDEX source_documents_sha256_idx ON source_documents(sha256)")
+    connection.execute(
+        "UPDATE import_batch_files SET duplicate_of = NULL WHERE duplicate_of IS NOT NULL AND "
+        "(SELECT scope_id FROM import_batches WHERE id = import_batch_files.batch_id) <> "
+        "(SELECT b.scope_id FROM import_batch_files p JOIN import_batches b ON b.id = p.batch_id "
+        "WHERE p.id = import_batch_files.duplicate_of)"
+    )
+    repair_cross_scope_skips(connection)
+    connection.execute(f"CREATE TRIGGER import_batch_files_scope_insert BEFORE INSERT ON import_batch_files BEGIN {_SCOPE_TRIGGER_BODY} END")
+    connection.execute(
+        "CREATE TRIGGER import_batch_files_scope_update BEFORE UPDATE OF batch_id, document_id, duplicate_of "
+        f"ON import_batch_files BEGIN {_SCOPE_TRIGGER_BODY} END"
+    )
+    connection.execute(
+        "CREATE TRIGGER source_documents_scope_immutable BEFORE UPDATE OF scope_id ON source_documents "
+        "WHEN NEW.scope_id IS NOT OLD.scope_id BEGIN SELECT RAISE(ABORT, 'document scope is immutable'); END"
+    )
+    connection.execute(
+        "CREATE TRIGGER import_batches_scope_immutable BEFORE UPDATE OF scope_id ON import_batches "
+        "WHEN NEW.scope_id IS NOT OLD.scope_id BEGIN SELECT RAISE(ABORT, 'import batch scope is immutable'); END"
+    )
+    _verify_document_rebuild(connection)
+
+
+def _verify_document_rebuild(connection: sqlite3.Connection) -> None:
+    """Refuse to commit migration 3 unless references, integrity and scope ownership are all consistent."""
+    violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+    if violations:
+        raise RuntimeError(f"migration 3 produced {len(violations)} foreign-key violations")
+    integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+    if integrity != "ok":
+        raise RuntimeError(f"migration 3 integrity_check returned {integrity!r}")
+    cross_scope = connection.execute(
+        "SELECT COUNT(*) FROM import_batch_files f JOIN import_batches b ON b.id = f.batch_id "
+        "LEFT JOIN source_documents d ON d.id = f.document_id "
+        "LEFT JOIN import_batch_files p ON p.id = f.duplicate_of LEFT JOIN import_batches pb ON pb.id = p.batch_id "
+        "WHERE (f.document_id IS NOT NULL AND d.scope_id IS NOT b.scope_id) "
+        "OR (f.duplicate_of IS NOT NULL AND pb.scope_id IS NOT b.scope_id)"
+    ).fetchone()[0]
+    if cross_scope:
+        raise RuntimeError(f"migration 3 left {cross_scope} cross-scope file references")
+
+
+def repair_cross_scope_skips(connection: sqlite3.Connection) -> int:
+    """Make files that older versions skipped only because another scope had the same hash retryable.
+
+    A skipped file is a ``duplicate`` row whose (now scope-owned) document has no non-duplicate import in
+    its own scope. The earliest such row per document becomes ``failed`` and retryable; later rows for the
+    same document stay duplicates of it, so a retry stages the statement once per scope. Idempotent.
+    """
+    skipped = connection.execute(
+        "SELECT f.id, f.batch_id, f.document_id FROM import_batch_files f WHERE f.status = 'duplicate' "
+        "AND f.document_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM import_batch_files g "
+        "WHERE g.document_id = f.document_id AND g.status <> 'duplicate') "
+        "ORDER BY f.discovered_at, f.rowid"
+    ).fetchall()
+    retryable: dict[str, str] = {}
+    for file_id, batch_id, document_id in skipped:
+        if document_id in retryable:
+            connection.execute("UPDATE import_batch_files SET duplicate_of = ? WHERE id = ?", (retryable[document_id], file_id))
+            continue
+        retryable[document_id] = file_id
+        connection.execute(
+            "UPDATE import_batch_files SET status = 'failed', record_count = 0, duplicate_of = NULL, "
+            "error_code = ?, error_message = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+            (CROSS_SCOPE_ERROR, CROSS_SCOPE_MESSAGE, file_id),
+        )
+        connection.execute("UPDATE import_batches SET status = 'partial' WHERE id = ? AND status = 'completed'", (batch_id,))
+        connection.execute(
+            "INSERT INTO audit_events(id,actor,action,entity_type,entity_id,before_json,after_json) "
+            "VALUES (?, 'system', 'repaired_cross_scope_skip', 'import_batch_file', ?, ?, ?)",
+            (str(uuid.uuid4()), file_id, json.dumps({"status": "duplicate"}),
+             json.dumps({"status": "failed", "error_code": CROSS_SCOPE_ERROR})),
+        )
+    return len(retryable)
+
+
+_MIGRATIONS[3] = _migration_3
+# Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
+_REBUILD_MIGRATIONS = {3}
+
 
 def connect(database: str | Path = "accounting.sqlite3") -> sqlite3.Connection:
     """Open a SQLite database with foreign keys and row access enabled."""
@@ -205,19 +374,33 @@ def connect(database: str | Path = "accounting.sqlite3") -> sqlite3.Connection:
     return connection
 
 
-def migrate(connection: sqlite3.Connection) -> None:
-    """Apply all pending migrations atomically and reject newer databases."""
+def migrate(connection: sqlite3.Connection, backup_dir: str | Path | None = None) -> None:
+    """Apply all pending migrations atomically and reject newer databases.
+
+    Upgrading an existing database first requires a verified backup in ``backup_dir``; without one the
+    database is left untouched.
+    """
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations "
         "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT "
         "(strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
     )
+    connection.commit()
     applied = {row[0] for row in connection.execute("SELECT version FROM schema_migrations")}
     current = max(applied, default=0)
     if current > SCHEMA_VERSION:
         raise RuntimeError(f"Database schema {current} is newer than supported {SCHEMA_VERSION}")
-    for version in range(current + 1, SCHEMA_VERSION + 1):
+    pending = range(current + 1, SCHEMA_VERSION + 1)
+    if current and pending:
+        if backup_dir is None:
+            raise RuntimeError("A verified pre-migration backup location is required to upgrade an existing database")
+        create_verified_backup(connection, Path(backup_dir), f"pre-v{SCHEMA_VERSION}")
+    for version in pending:
         migration = _MIGRATIONS[version]
+        rebuild = version in _REBUILD_MIGRATIONS
+        foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
+        if rebuild:
+            connection.execute("PRAGMA foreign_keys = OFF")  # only effective outside a transaction
         try:
             migration(connection)
             connection.execute("INSERT INTO schema_migrations(version) VALUES (?)", (version,))
@@ -225,4 +408,7 @@ def migrate(connection: sqlite3.Connection) -> None:
         except Exception:
             connection.rollback()
             raise
+        finally:
+            if rebuild:
+                connection.execute(f"PRAGMA foreign_keys = {'ON' if foreign_keys else 'OFF'}")
 
