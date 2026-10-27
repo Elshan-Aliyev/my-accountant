@@ -164,3 +164,46 @@ In every case the file's staged rows roll back with its savepoint, so no success
 - A crash between writing the temporary file and linking it can leave an orphan `.partial` file. It is harmless and never treated as evidence, but nothing removes it.
 - Evidence is captured when a file is processed, not when it is scanned. The desktop UI always processes immediately after scanning.
 - Not yet exercised in the packaged or installed app (planned for Increment 9).
+
+### Increment 3 hardening — recovery sets: database plus evidence (2026-10-27, awaiting review)
+
+**Two kinds of backup.** The pre-migration backup is a **database-only safety copy**; its manifest says `"kind": "database_only", "includes_evidence": false`. It cannot restore the whole application. **Full recovery uses a recovery set** (`backend/accounting/recovery.py`). Migration behaviour and its fail-closed checks are unchanged, and migrations do not depend on the evidence folder.
+
+**Recovery-set format** (directory, `format: accounting-intelligence-recovery-set`, `format_version: 1`)
+- `database.sqlite3`: SQLite backup-API snapshot (`backup._snapshot_database`, the same copy-and-verify path as migration backups).
+- `evidence/<scope_id>/<document_id>.evidence`: one verified copy per document that has evidence.
+- `manifest.json` (written last, exclusively): `kind: recovery_set`; database size, SHA-256, schema versions, schema fingerprint, table counts, integrity and FK results; `evidence_count`; per-entry `document_id`, `scope_id`, `sha256`, `size`, canonical relative `path` and `required`; and `documents_without_evidence` (`not_captured` / `unverified`). It contains no source paths, folder names, tokens or transaction data.
+
+**Consistency model.** The database is snapshotted first, and the evidence inventory is read **from the snapshot copy**. Evidence files are never overwritten once linked, and documents' `sha256` and `scope_id` are immutable, so a live evidence file whose bytes match the snapshot's hash is exactly the evidence that snapshot references. Documents created after the snapshot are not in its inventory. A document with a committed `import_evidence_preserved` event **must** have matching evidence, otherwise creation fails: `evidence_missing`, `evidence_mismatch` or `evidence_unreadable`. Other documents (imported before Increment 3, or whose copy failed) are listed explicitly in `documents_without_evidence`, never silently dropped. SQLite and the filesystem are **not** treated as atomic together.
+
+**Publication.** The set is assembled in a unique `.<name>.partial-<uuid>` directory, its manifest is written, the whole set is independently re-verified, and only then is it renamed to its final name. A rename onto an existing name fails, so nothing is overwritten. Any failure removes only that staging directory. A directory without a verified manifest, or with a `.partial-` / `.restore-` name, is not a recovery set.
+
+**Verifier (`verify_recovery_set`)** checks, in order:
+1. The set directory is not a link.
+2. No link, junction or special entry anywhere inside (`unsafe_entry`).
+3. The manifest exists, is readable, and has a supported format and version.
+4. The database path is fixed. Every evidence path is exactly `evidence/<scope>/<doc>.evidence` with safe IDs; absolute, drive-letter, backslash and `..` paths are rejected (`unsafe_path`).
+5. No duplicate documents or paths (`duplicate_artifact`). `evidence_count` matches the list.
+6. The files on disk are exactly the manifest's (`artifact_missing` / `unexpected_artifact`).
+7. Database size and hash; database integrity, FK, versions, fingerprint and counts (`database_*`).
+8. Every entry's document exists in the backed-up database, in the **same scope**, with the same hash (`scope_mismatch` / `evidence_mismatch`). File size and hash match.
+9. Every database document appears exactly once across entries and `documents_without_evidence` (`inventory_mismatch`), and no document with committed evidence is listed as missing.
+
+**Restore (`restore_recovery_set`, internal only, no API)**
+1. Verifies the whole set before anything else.
+2. Refuses a target that is the set, inside it or containing it (`target_overlaps_set`), a link, or a non-empty directory (`target_not_empty`).
+3. Copies each artifact into a new sibling `.<target>.restore-<uuid>` directory with a hash check on every copy.
+4. Checks the staged files are exactly the expected ones and re-runs the full database and evidence checks.
+5. Renames the staging directory to the target.
+
+The result is laid out like the app's data folder (`accounting.sqlite3` and `evidence/`). The running app is never switched to it, and no migration runs. On any failure the staging directory is removed and no target is created. Filesystem limit: a multi-file restore cannot be replaced atomically in place, so it is only ever published by renaming a fully verified staging directory into a new or empty target.
+
+**Evidence**
+- pytest: 124 passed (104 + 20 recovery), 1 warning (Starlette `httpx`, unchanged). Recovery 20; backup + evidence 27; migration 3 + cross-scope 18; scope API + audit 21; recovery/duplicates/retry/schema/packaging 38.
+- Frontend 5/5, `npm run build` OK, `compileall` clean, `cargo test` 2 passed. The symlink-escape test ran (symlinks are permitted on this machine).
+- Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged. No real `pre-migration` or app-data `evidence` folder was created.
+
+**Remaining limitations**
+- No retention or pruning, and nothing creates recovery sets automatically. Each set is a full copy of the database plus evidence, so disk use grows with every set.
+- Restore produces a separate folder; switching the app to restored data is a manual, future workflow.
+- Creating a set reads all evidence into memory one file at a time (imports are capped at 50 MB per file).

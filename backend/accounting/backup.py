@@ -93,6 +93,28 @@ def _verify_backup(backup_path: Path, expected: dict[str, Any]) -> dict[str, Any
     return {"integrity_check": integrity, "foreign_key_violations": 0, **actual}
 
 
+def _snapshot_database(connection: sqlite3.Connection, target: Path) -> dict[str, Any]:
+    """Copy the database into the new file ``target`` with SQLite's backup API and verify the copy.
+
+    ``target`` is created exclusively (FileExistsError if present) and removed again if the copy or its
+    verification fails, so only a file this call created is ever deleted.
+    """
+    if connection.in_transaction:
+        raise BackupVerificationError("uncommitted_changes", "cannot back up a database with uncommitted changes")
+    os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    try:
+        expected = _state(connection)
+        copy = sqlite3.connect(target)
+        try:
+            connection.backup(copy)
+        finally:
+            copy.close()
+        return _verify_backup(target, expected)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+
+
 def create_verified_backup(connection: sqlite3.Connection, backup_dir: Path, label: str) -> dict[str, Any]:
     """Copy the database with SQLite's backup API, verify the copy, and write a manifest beside it.
 
@@ -104,33 +126,28 @@ def create_verified_backup(connection: sqlite3.Connection, backup_dir: Path, lab
     source = database_file(connection)
     if source is None:
         raise BackupVerificationError("in_memory_database", "an in-memory database cannot be backed up")
-    if connection.in_transaction:
-        raise BackupVerificationError("uncommitted_changes", "cannot back up a database with uncommitted changes")
     backup_dir = Path(backup_dir)
     backup_dir.mkdir(parents=True, exist_ok=True)
     backup_path = backup_dir / _backup_name(source, label)
-    os.close(os.open(backup_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))  # raises FileExistsError; never overwrites
     manifest_path = backup_path.with_suffix(".json")
+    if manifest_path.exists():
+        raise FileExistsError(manifest_path.name)
+    source_hash = _sha256(source)
+    verification = _snapshot_database(connection, backup_path)  # raises FileExistsError; never overwrites
     try:
-        if manifest_path.exists():
-            raise FileExistsError(manifest_path.name)
-        expected = _state(connection)
-        source_hash = _sha256(source)
-        target = sqlite3.connect(backup_path)
-        try:
-            connection.backup(target)
-        finally:
-            target.close()
-        verification = _verify_backup(backup_path, expected)
         manifest = {
             "manifest_version": MANIFEST_VERSION,
             "status": "verified",
+            # A database-only safety copy: it does not contain imported-file evidence and cannot restore
+            # the whole application. Full recovery uses accounting.recovery recovery sets.
+            "kind": "database_only",
+            "includes_evidence": False,
             "label": label,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "source_path": str(source),
             "source_size": source.stat().st_size,
             "source_sha256": source_hash,
-            "source_schema_versions": expected["schema_versions"],
+            "source_schema_versions": verification["schema_versions"],  # verification requires source == backup
             "backup_file": backup_path.name,
             "backup_path": str(backup_path),
             "backup_size": backup_path.stat().st_size,

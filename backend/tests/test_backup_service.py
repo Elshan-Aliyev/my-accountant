@@ -28,6 +28,7 @@ def test_backup_is_created_verified_and_independently_readable(tmp_path):
     manifest = backup_database(source, tmp_path / "backups", "manual")
     backup_path = tmp_path / "backups" / manifest["backup_file"]
     assert manifest["status"] == "verified"
+    assert manifest["kind"] == "database_only" and manifest["includes_evidence"] is False
     assert backup_path.is_file() and backup_path.with_suffix(".json").is_file()
     assert backup_path.resolve() != source.resolve()
     assert manifest["source_sha256"] == before and manifest["backup_sha256"] == sha(backup_path)
