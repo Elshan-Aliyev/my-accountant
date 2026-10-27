@@ -13,16 +13,17 @@ from pydantic import BaseModel, Field
 
 from accounting.db import connect, migrate
 from accounting.imports import (
+    NOT_FOUND,
     ImportErrorDetail,
-    batch_detail,
     get_scoped_record,
     import_history,
     list_batch_documents,
     list_batch_records,
     list_overlap_candidates,
-    process_batch,
+    process_scoped_batch,
     recover_interrupted_batches,
     scan_folder,
+    scoped_batch_detail,
     scopes,
 )
 from accounting.runtime import acquire_instance_lock
@@ -90,7 +91,13 @@ app.add_middleware(
 
 class ScanRequest(BaseModel):
     selected_folder: str = Field(min_length=1, max_length=32767)
-    scope_id: str = Field(min_length=1, max_length=100)
+
+
+def _http_error(exc: ImportErrorDetail, status_code: int) -> HTTPException:
+    """Unknown scopes and IDs from other scopes always map to the same 404 body."""
+    if str(exc) == NOT_FOUND:
+        return HTTPException(status_code=404, detail=NOT_FOUND)
+    return HTTPException(status_code=status_code, detail=str(exc))
 
 
 @contextmanager
@@ -113,19 +120,22 @@ def list_scopes() -> list[dict[str, str]]:
         return scopes(connection)
 
 
-@app.get("/imports")
-def list_imports() -> list[dict]:
-    with _connection() as connection:
-        return import_history(connection)
-
-
-@app.get("/imports/{batch_id}")
-def get_import(batch_id: str) -> dict:
+@app.get("/scopes/{scope_id}/imports")
+def list_imports(scope_id: str) -> list[dict]:
     try:
         with _connection() as connection:
-            return batch_detail(connection, batch_id)
+            return import_history(connection, scope_id)
     except ImportErrorDetail as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _http_error(exc, 404) from exc
+
+
+@app.get("/scopes/{scope_id}/imports/{batch_id}")
+def get_import(scope_id: str, batch_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return scoped_batch_detail(connection, scope_id, batch_id)
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
 
 
 @app.get("/scopes/{scope_id}/imports/{batch_id}/documents")
@@ -134,7 +144,7 @@ def get_batch_documents(scope_id: str, batch_id: str) -> list[dict]:
         with _connection() as connection:
             return list_batch_documents(connection, scope_id, batch_id)
     except ImportErrorDetail as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _http_error(exc, 404) from exc
 
 
 @app.get("/scopes/{scope_id}/imports/{batch_id}/records")
@@ -150,7 +160,7 @@ def get_batch_records(
         with _connection() as connection:
             return list_batch_records(connection, scope_id, batch_id, page, page_size, review_status, review_reason)
     except ImportErrorDetail as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _http_error(exc, 404) from exc
 
 
 @app.get("/scopes/{scope_id}/imports/records/{record_id}")
@@ -159,7 +169,7 @@ def get_record_evidence(scope_id: str, record_id: str) -> dict:
         with _connection() as connection:
             return get_scoped_record(connection, scope_id, record_id)
     except ImportErrorDetail as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _http_error(exc, 404) from exc
 
 
 @app.get("/scopes/{scope_id}/imports/{batch_id}/overlaps")
@@ -168,30 +178,30 @@ def get_batch_overlaps(scope_id: str, batch_id: str) -> list[dict]:
         with _connection() as connection:
             return list_overlap_candidates(connection, scope_id, batch_id)
     except ImportErrorDetail as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _http_error(exc, 404) from exc
 
 
-@app.post("/imports/scan")
-def scan_import(request: ScanRequest) -> dict:
+@app.post("/scopes/{scope_id}/imports/scan")
+def scan_import(scope_id: str, request: ScanRequest) -> dict:
     try:
         with _connection() as connection:
-            return scan_folder(connection, request.selected_folder, request.scope_id)
+            return scan_folder(connection, request.selected_folder, scope_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Selected folder was not found") from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="Selected folder cannot be read") from exc
     except ImportErrorDetail as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _http_error(exc, 400) from exc
 
 
-@app.post("/imports/{batch_id}/process")
-def process_import(batch_id: str) -> dict:
+@app.post("/scopes/{scope_id}/imports/{batch_id}/process")
+def process_import(scope_id: str, batch_id: str) -> dict:
+    """Process a scanned batch, or retry its failed files; the batch must belong to the scope."""
     try:
         with _connection() as connection:
-            return process_batch(connection, batch_id)
+            return process_scoped_batch(connection, scope_id, batch_id)
     except ImportErrorDetail as exc:
-        status = 404 if "not found" in str(exc).lower() else 409
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
+        raise _http_error(exc, 409) from exc
 
 
 @app.post("/_internal/shutdown")

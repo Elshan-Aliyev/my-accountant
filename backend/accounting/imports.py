@@ -45,6 +45,33 @@ class ImportErrorDetail(ValueError):
     """A safe, user-displayable import request error."""
 
 
+# One response for unknown scopes, unknown IDs and IDs that belong to another scope, so callers
+# cannot use error differences to learn what exists elsewhere.
+NOT_FOUND = "Import resource not found"
+
+
+def _audit(connection: sqlite3.Connection, action: str, entity_type: str, entity_id: str,
+           after: dict[str, Any], before: dict[str, Any] | None = None, actor: str = "user") -> None:
+    """Write an audit event in the caller's transaction. Payloads hold only IDs, counts and codes."""
+    connection.execute(
+        "INSERT INTO audit_events(id,actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?,?)",
+        (_id(), actor, action, entity_type, entity_id,
+         json.dumps(before, sort_keys=True) if before is not None else None, json.dumps(after, sort_keys=True)),
+    )
+
+
+def require_scope(connection: sqlite3.Connection, scope_id: str) -> None:
+    if connection.execute("SELECT 1 FROM accounting_scopes WHERE id = ?", (scope_id,)).fetchone() is None:
+        raise ImportErrorDetail(NOT_FOUND)
+
+
+def _require_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> None:
+    # Batch scope is immutable (migration 3 trigger) and batches are never deleted, so this check
+    # cannot be invalidated before the caller acts on the batch.
+    if not _batch_scope_exists(connection, scope_id, batch_id):
+        raise ImportErrorDetail(NOT_FOUND)
+
+
 def _overlap_fingerprint(scope_id: str, record: dict[str, Any]) -> str | None:
     """Fingerprint only fully identified normalized transactions; never infer missing fields."""
     account = re.sub(r"\s+", "", str(record.get("account_identifier") or "")).casefold()
@@ -496,58 +523,100 @@ def _validate_file(path: Path, size: int) -> tuple[str | None, str | None]:
     return kind, None
 
 
-def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> dict[str, Any]:
-    root = Path(folder).expanduser().resolve(strict=True)
-    if not root.is_dir():
-        raise ImportErrorDetail("Select an existing folder")
-    scope = connection.execute("SELECT id FROM accounting_scopes WHERE id = ?", (scope_id,)).fetchone()
-    if scope is None:
-        raise ImportErrorDetail("Select a valid accounting scope")
-    batch_id = _id()
-    connection.execute("INSERT INTO import_batches(id, scope_id, selected_folder) VALUES (?, ?, ?)", (batch_id, scope_id, str(root)))
-    candidates: list[Path] = []
-    for current, directories, files in os.walk(root, followlinks=False):
-        current_path = Path(current)
-        directories[:] = [name for name in directories if not _is_directory_link(current_path / name)]
-        for filename in files:
-            candidates.append(current_path / filename)
-            if len(candidates) > MAX_FILES_PER_SCAN:
-                connection.rollback()
-                raise ImportErrorDetail(f"Folder contains more than {MAX_FILES_PER_SCAN} files")
-    for path in sorted(candidates, key=lambda item: str(item).casefold()):
-        relative = path.relative_to(root).as_posix()
-        file_id = _id()
-        if path.is_symlink():
-            connection.execute("INSERT INTO import_batch_files(id,batch_id,relative_path,original_path,status,error_code,error_message) VALUES (?,?,?,?,?,?,?)", (file_id,batch_id,relative,str(path),"rejected","symlink_rejected","Symbolic links are not scanned."))
-            continue
-        try:
-            file_stat = path.stat(follow_symlinks=False)
-            if not stat.S_ISREG(file_stat.st_mode):
-                raise ImportErrorDetail("not_a_regular_file")
-            detected_format, rejection = _validate_file(path, file_stat.st_size)
-            if rejection:
-                connection.execute("INSERT INTO import_batch_files(id,batch_id,relative_path,original_path,status,error_code,error_message) VALUES (?,?,?,?,?,?,?)", (file_id,batch_id,relative,str(path),"rejected",rejection,"File was not opened or executed."))
-                continue
-            digest = _sha256(path)
-            # Duplicates are judged within this scope only; another scope's import never suppresses this one.
-            document = connection.execute("SELECT id FROM source_documents WHERE scope_id = ? AND sha256 = ?", (scope_id, digest)).fetchone()
-            duplicate_of = None
-            if document is None:
-                document_id = _id()
-                connection.execute("INSERT INTO source_documents(id,scope_id,sha256,file_name,original_path,size_bytes,detected_format) VALUES (?,?,?,?,?,?,?)", (document_id,scope_id,digest,path.name,str(path),file_stat.st_size,detected_format))
-                status = "discovered"
-            else:
-                document_id = document["id"]
-                prior = connection.execute("SELECT id FROM import_batch_files WHERE document_id = ? ORDER BY discovered_at, rowid LIMIT 1", (document_id,)).fetchone()
-                duplicate_of = prior["id"] if prior else None
-                status = "duplicate"
-            connection.execute("INSERT INTO import_batch_files(id,batch_id,document_id,duplicate_of,relative_path,original_path,sha256,detected_format,status) VALUES (?,?,?,?,?,?,?,?,?)", (file_id,batch_id,document_id,duplicate_of,relative,str(path),digest,detected_format,status))
-        except ImportErrorDetail as exc:
-            connection.execute("INSERT INTO import_batch_files(id,batch_id,relative_path,original_path,status,error_code,error_message) VALUES (?,?,?,?,?,?,?)", (file_id,batch_id,relative,str(path),"rejected",str(exc),"File was not opened or executed."))
-        except OSError:
-            connection.execute("INSERT INTO import_batch_files(id,batch_id,relative_path,original_path,status,error_code,error_message) VALUES (?,?,?,?,?,?,?)", (file_id,batch_id,relative,str(path),"failed","file_access_error","File could not be safely read."))
-    connection.execute("UPDATE import_batches SET status='ready' WHERE id=?", (batch_id,))
+def _record_scan_failure(connection: sqlite3.Connection, scope_id: str, reason_code: str) -> None:
+    """Audit a scan that created no batch. The folder path is deliberately not recorded."""
+    _audit(connection, "import_scan_failed", "accounting_scope", scope_id,
+           {"scope_id": scope_id, "outcome": "failed", "reason_code": reason_code})
     connection.commit()
+
+
+def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> dict[str, Any]:
+    require_scope(connection, scope_id)
+    try:
+        root = Path(folder).expanduser().resolve(strict=True)
+        if not root.is_dir():
+            raise ImportErrorDetail("Select an existing folder")
+    except FileNotFoundError:
+        _record_scan_failure(connection, scope_id, "folder_not_found")
+        raise
+    except PermissionError:
+        _record_scan_failure(connection, scope_id, "folder_unreadable")
+        raise
+    except ImportErrorDetail:
+        _record_scan_failure(connection, scope_id, "not_a_folder")
+        raise
+    batch_id = _id()
+    status_counts: dict[str, int] = {}
+    issue_codes: dict[str, int] = {}
+
+    def add_file(file_id: str, relative: str, path: Path, status: str, *, code: str | None = None, message: str | None = None,
+                 document_id: str | None = None, duplicate_of: str | None = None, digest: str | None = None,
+                 detected_format: str | None = None) -> None:
+        connection.execute(
+            "INSERT INTO import_batch_files(id,batch_id,document_id,duplicate_of,relative_path,original_path,sha256,detected_format,status,error_code,error_message) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (file_id, batch_id, document_id, duplicate_of, relative, str(path), digest, detected_format, status, code, message),
+        )
+        status_counts[status] = status_counts.get(status, 0) + 1
+        if code:
+            issue_codes[code] = issue_codes.get(code, 0) + 1
+
+    try:
+        connection.execute("INSERT INTO import_batches(id, scope_id, selected_folder) VALUES (?, ?, ?)", (batch_id, scope_id, str(root)))
+        candidates: list[Path] = []
+        for current, directories, files in os.walk(root, followlinks=False):
+            current_path = Path(current)
+            directories[:] = [name for name in directories if not _is_directory_link(current_path / name)]
+            for filename in files:
+                candidates.append(current_path / filename)
+                if len(candidates) > MAX_FILES_PER_SCAN:
+                    connection.rollback()
+                    _record_scan_failure(connection, scope_id, "too_many_files")
+                    raise ImportErrorDetail(f"Folder contains more than {MAX_FILES_PER_SCAN} files")
+        for path in sorted(candidates, key=lambda item: str(item).casefold()):
+            relative = path.relative_to(root).as_posix()
+            file_id = _id()
+            if path.is_symlink():
+                add_file(file_id, relative, path, "rejected", code="symlink_rejected", message="Symbolic links are not scanned.")
+                continue
+            try:
+                file_stat = path.stat(follow_symlinks=False)
+                if not stat.S_ISREG(file_stat.st_mode):
+                    raise ImportErrorDetail("not_a_regular_file")
+                detected_format, rejection = _validate_file(path, file_stat.st_size)
+                if rejection:
+                    add_file(file_id, relative, path, "rejected", code=rejection, message="File was not opened or executed.")
+                    continue
+                digest = _sha256(path)
+                # Duplicates are judged within this scope only; another scope's import never suppresses this one.
+                document = connection.execute("SELECT id FROM source_documents WHERE scope_id = ? AND sha256 = ?", (scope_id, digest)).fetchone()
+                duplicate_of = None
+                if document is None:
+                    document_id = _id()
+                    connection.execute("INSERT INTO source_documents(id,scope_id,sha256,file_name,original_path,size_bytes,detected_format) VALUES (?,?,?,?,?,?,?)", (document_id,scope_id,digest,path.name,str(path),file_stat.st_size,detected_format))
+                    status = "discovered"
+                else:
+                    document_id = document["id"]
+                    prior = connection.execute("SELECT id FROM import_batch_files WHERE document_id = ? ORDER BY discovered_at, rowid LIMIT 1", (document_id,)).fetchone()
+                    duplicate_of = prior["id"] if prior else None
+                    status = "duplicate"
+                add_file(file_id, relative, path, status, document_id=document_id, duplicate_of=duplicate_of, digest=digest, detected_format=detected_format)
+                if status == "duplicate":
+                    _audit(connection, "import_file_duplicate", "import_batch_file", file_id,
+                           {"scope_id": scope_id, "batch_id": batch_id, "outcome": "duplicate", "duplicate_of": duplicate_of})
+            except ImportErrorDetail as exc:
+                add_file(file_id, relative, path, "rejected", code=str(exc), message="File was not opened or executed.")
+            except OSError:
+                add_file(file_id, relative, path, "failed", code="file_access_error", message="File could not be safely read.")
+        connection.execute("UPDATE import_batches SET status='ready' WHERE id=?", (batch_id,))
+        _audit(connection, "import_scanned", "import_batch", batch_id,
+               {"scope_id": scope_id, "outcome": "success", "file_count": len(candidates),
+                "status_counts": status_counts, "issue_codes": issue_codes})
+        connection.commit()
+    except BaseException:
+        # The batch, its files and their audit events are written together or not at all.
+        connection.rollback()
+        raise
     return batch_detail(connection, batch_id)
 
 
@@ -577,9 +646,11 @@ def _parse_document(file_format: str, data: bytes) -> tuple[list[dict[str, Any]]
 def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, Any]:
     batch = connection.execute("SELECT id,status,scope_id FROM import_batches WHERE id=?", (batch_id,)).fetchone()
     if batch is None:
-        raise ImportErrorDetail("Import batch not found")
+        raise ImportErrorDetail(NOT_FOUND)
     if batch["status"] not in {"ready", "partial"}:
         raise ImportErrorDetail("This import batch is not ready to process")
+    batch_attempt = "retry" if batch["status"] == "partial" else "initial"
+    files_processed = 0
     claimed = connection.execute(
         "UPDATE import_batches SET status='processing',completed_at=NULL WHERE id=? AND status=?",
         (batch_id, batch["status"]),
@@ -592,10 +663,14 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
         (batch_id,),
     ).fetchall()
     for file in files:
+        file_audit = {"scope_id": batch["scope_id"], "batch_id": batch_id,
+                      "attempt": "retry" if file["status"] == "failed" else "initial"}
+        files_processed += 1
         connection.execute("UPDATE import_batch_files SET status='processing',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (file["id"],))
         connection.commit()
         connection.execute("SAVEPOINT process_import_file")
         try:
+            file_reasons: set[str] = set()
             data = _read_verified(Path(file["original_path"]), file["sha256"])
             records, page_count = _parse_document(file["detected_format"], data)
             # Existence-only check: nothing about the other scope's import is read or returned.
@@ -621,6 +696,7 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
                 if candidates:
                     reasons.append("overlap_candidate")
                 needs_review = needs_review or bool(reasons)
+                file_reasons.update(reasons)
                 connection.execute(
                     "INSERT INTO import_records(id,batch_file_id,source_locator,extracted_text,extraction_method,transaction_date,payment_source,description,account_identifier,debit_minor,credit_minor,currency,overlap_fingerprint,record_json,review_reasons_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (record_id,file["id"],record["source_locator"],record["extracted_text"],record["extraction_method"],record["transaction_date"],record["payment_source"],record["description"],record["account_identifier"],record["debit_minor"],record["credit_minor"],record["currency"],fingerprint,record["record_json"],json.dumps(sorted(set(reasons)))),
@@ -635,30 +711,49 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
             connection.execute("UPDATE import_batch_files SET status=?,record_count=?,error_code=?,error_message=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (file_status,len(records),error_code,error_message,file["id"]))
             if page_count is not None:
                 connection.execute("UPDATE source_documents SET page_count=? WHERE id=?", (page_count,file["document_id"]))
+            outcome = {"outcome": file_status, "record_count": len(records), "review_reason_codes": sorted(file_reasons)}
+            if error_code:
+                outcome["reason_code"] = error_code
+            # Same savepoint as the staged rows: the event exists only if the staging commits.
+            _audit(connection, "import_file_processed", "import_batch_file", file["id"], file_audit | outcome)
             connection.execute("RELEASE SAVEPOINT process_import_file")
             connection.commit()
         except ImportErrorDetail as exc:
             connection.execute("ROLLBACK TO SAVEPOINT process_import_file")
             connection.execute("RELEASE SAVEPOINT process_import_file")
             connection.execute("UPDATE import_batch_files SET status='failed',record_count=0,error_code=?,error_message='Source file changed or could not be verified.' WHERE id=?", (str(exc),file["id"]))
+            _audit(connection, "import_file_processed", "import_batch_file", file["id"],
+                   file_audit | {"outcome": "failed", "record_count": 0, "review_reason_codes": [], "reason_code": str(exc)})
             connection.commit()
         except Exception:
             connection.execute("ROLLBACK TO SAVEPOINT process_import_file")
             connection.execute("RELEASE SAVEPOINT process_import_file")
             connection.execute("UPDATE import_batch_files SET status='failed',record_count=0,error_code='parse_failed',error_message='The file could not be parsed safely.' WHERE id=?", (file["id"],))
+            _audit(connection, "import_file_processed", "import_batch_file", file["id"],
+                   file_audit | {"outcome": "failed", "record_count": 0, "review_reason_codes": [], "reason_code": "parse_failed"})
             connection.commit()
     states = [row[0] for row in connection.execute("SELECT status FROM import_batch_files WHERE batch_id=?", (batch_id,))]
     has_issues = any(state in {"review", "rejected", "failed"} for state in states)
     final_status = "partial" if has_issues else "completed"
-    connection.execute("UPDATE import_batches SET status=?,completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (final_status,batch_id))
-    connection.commit()
+    try:
+        connection.execute("UPDATE import_batches SET status=?,completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (final_status,batch_id))
+        if files_processed:  # a request that found nothing to process changes nothing worth recording
+            record_count = connection.execute("SELECT COUNT(*) FROM import_records r JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=?", (batch_id,)).fetchone()[0]
+            _audit(connection, "import_batch_processed", "import_batch", batch_id,
+                   {"scope_id": batch["scope_id"], "attempt": batch_attempt, "outcome": final_status,
+                    "files_processed": files_processed, "record_count": record_count})
+        connection.commit()
+    except BaseException:
+        # Leave the batch in 'processing' (recoverable on restart) rather than claim an unrecorded outcome.
+        connection.rollback()
+        raise
     return batch_detail(connection, batch_id)
 
 
 def batch_detail(connection: sqlite3.Connection, batch_id: str) -> dict[str, Any]:
     batch = connection.execute("SELECT * FROM import_batches WHERE id=?", (batch_id,)).fetchone()
     if batch is None:
-        raise ImportErrorDetail("Import batch not found")
+        raise ImportErrorDetail(NOT_FOUND)
     files = connection.execute("SELECT id,relative_path,detected_format,status,error_code,error_message,record_count,sha256 FROM import_batch_files WHERE batch_id=? ORDER BY relative_path", (batch_id,)).fetchall()
     records = connection.execute("SELECT COUNT(*) FROM import_records r JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=?", (batch_id,)).fetchone()[0]
     overlap_count = connection.execute("SELECT COUNT(DISTINCT c.record_id) FROM import_record_overlap_candidates c JOIN import_records r ON r.id=c.record_id JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=?", (batch_id,)).fetchone()[0]
@@ -668,7 +763,7 @@ def batch_detail(connection: sqlite3.Connection, batch_id: str) -> dict[str, Any
 
 def recover_interrupted_batches(connection: sqlite3.Connection) -> dict[str, int]:
     """Recover work abandoned by the prior service instance after its exclusive lock is acquired."""
-    interrupted = connection.execute("SELECT id FROM import_batches WHERE status='processing'").fetchall()
+    interrupted = connection.execute("SELECT id, scope_id FROM import_batches WHERE status='processing'").fetchall()
     recovered_files = 0
     for batch in interrupted:
         batch_recovered_files = connection.execute(
@@ -682,13 +777,9 @@ def recover_interrupted_batches(connection: sqlite3.Connection) -> dict[str, int
             "UPDATE import_batches SET status='partial',completed_at=NULL WHERE id=? AND status='processing'",
             (batch["id"],),
         )
-        connection.execute(
-            "INSERT INTO audit_events(id,actor,action,entity_type,entity_id,before_json,after_json) "
-            "VALUES (?,?,?,'import_batch',?,?,?)",
-            (_id(), "system", "recovered_interrupted_import", batch["id"],
-             json.dumps({"status": "processing"}),
-             json.dumps({"status": "partial", "recovered_file_count": batch_recovered_files})),
-        )
+        _audit(connection, "recovered_interrupted_import", "import_batch", batch[0],
+               {"scope_id": batch[1], "outcome": "failed", "status": "partial", "recovered_file_count": batch_recovered_files},
+               before={"status": "processing"}, actor="system")
     connection.commit()
     return {"recovered_batch_count": len(interrupted), "recovered_file_count": recovered_files}
 
@@ -700,8 +791,7 @@ def _batch_scope_exists(connection: sqlite3.Connection, scope_id: str, batch_id:
 
 
 def list_batch_documents(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> list[dict[str, Any]]:
-    if not _batch_scope_exists(connection, scope_id, batch_id):
-        raise ImportErrorDetail("Import batch not found")
+    _require_batch(connection, scope_id, batch_id)
     rows = connection.execute(
         "SELECT f.id AS batch_file_id,f.relative_path,f.status AS file_status,f.error_code,f.error_message,"
         "f.record_count,f.duplicate_of,d.id AS document_id,d.file_name,d.sha256,d.detected_format,d.size_bytes,d.page_count "
@@ -755,8 +845,7 @@ def list_batch_records(
     connection: sqlite3.Connection, scope_id: str, batch_id: str,
     page: int = 1, page_size: int = 50, review_status: str = "all", review_reason: str | None = None,
 ) -> dict[str, Any]:
-    if not _batch_scope_exists(connection, scope_id, batch_id):
-        raise ImportErrorDetail("Import batch not found")
+    _require_batch(connection, scope_id, batch_id)
     conditions = ["b.id=?", "b.scope_id=?"]
     params: list[Any] = [batch_id, scope_id]
     if review_status == "needs_review":
@@ -784,13 +873,12 @@ def get_scoped_record(connection: sqlite3.Connection, scope_id: str, record_id: 
         _RECORD_SELECT + "WHERE b.scope_id=? AND r.id=?", (scope_id, record_id)
     ).fetchone()
     if row is None:
-        raise ImportErrorDetail("Import record not found")
+        raise ImportErrorDetail(NOT_FOUND)
     return _record_payload(row)
 
 
 def list_overlap_candidates(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> list[dict[str, Any]]:
-    if not _batch_scope_exists(connection, scope_id, batch_id):
-        raise ImportErrorDetail("Import batch not found")
+    _require_batch(connection, scope_id, batch_id)
     rows = connection.execute(
         "SELECT c.id AS candidate_id,c.match_kind,c.created_at AS matched_at,"
         "r.id AS record_id,r.source_locator AS record_locator,r.extracted_text AS record_text,"
@@ -808,9 +896,21 @@ def list_overlap_candidates(connection: sqlite3.Connection, scope_id: str, batch
     return [dict(row) | {"match_reason": row["match_kind"]} for row in rows]
 
 
-def import_history(connection: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = connection.execute("SELECT b.id,b.scope_id,s.name AS scope_name,b.selected_folder,b.status,b.created_at,b.completed_at,COUNT(f.id) AS file_count,SUM(CASE WHEN f.status='parsed' THEN 1 ELSE 0 END) AS parsed_count,SUM(CASE WHEN f.status='review' THEN 1 ELSE 0 END) AS review_count,SUM(CASE WHEN f.status='duplicate' THEN 1 ELSE 0 END) AS duplicate_count,SUM(CASE WHEN f.status='rejected' THEN 1 ELSE 0 END) AS rejected_count FROM import_batches b JOIN accounting_scopes s ON s.id=b.scope_id LEFT JOIN import_batch_files f ON f.batch_id=b.id GROUP BY b.id ORDER BY b.created_at DESC").fetchall()
+def import_history(connection: sqlite3.Connection, scope_id: str) -> list[dict[str, Any]]:
+    require_scope(connection, scope_id)
+    rows = connection.execute("SELECT b.id,b.scope_id,s.name AS scope_name,b.selected_folder,b.status,b.created_at,b.completed_at,COUNT(f.id) AS file_count,SUM(CASE WHEN f.status='parsed' THEN 1 ELSE 0 END) AS parsed_count,SUM(CASE WHEN f.status='review' THEN 1 ELSE 0 END) AS review_count,SUM(CASE WHEN f.status='duplicate' THEN 1 ELSE 0 END) AS duplicate_count,SUM(CASE WHEN f.status='rejected' THEN 1 ELSE 0 END) AS rejected_count FROM import_batches b JOIN accounting_scopes s ON s.id=b.scope_id LEFT JOIN import_batch_files f ON f.batch_id=b.id WHERE b.scope_id=? GROUP BY b.id ORDER BY b.created_at DESC", (scope_id,)).fetchall()
     return [dict(row) for row in rows]
+
+
+def scoped_batch_detail(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> dict[str, Any]:
+    _require_batch(connection, scope_id, batch_id)
+    return batch_detail(connection, batch_id)
+
+
+def process_scoped_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> dict[str, Any]:
+    """Process or retry a batch only when it belongs to the requested scope."""
+    _require_batch(connection, scope_id, batch_id)
+    return process_batch(connection, batch_id)
 
 
 def scopes(connection: sqlite3.Connection) -> list[dict[str, str]]:

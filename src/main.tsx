@@ -122,19 +122,20 @@ function App() {
       const config = await invoke<BackendConfig>("backend_config");
       setBackendConfig(config);
       if (!config.online) throw new Error(config.error ?? "Local accounting service is unavailable.");
-      const [scopeRows, batches] = await Promise.all([
-        request<Scope[]>(config, "/scopes"),
-        request<ImportBatch[]>(config, "/imports"),
-      ]);
+      const scopeRows = await request<Scope[]>(config, "/scopes");
+      const activeScope = scopeId || scopeRows[0]?.id || "";
+      const batches = activeScope
+        ? await request<ImportBatch[]>(config, `/scopes/${encodeURIComponent(activeScope)}/imports`)
+        : [];
       setScopes(scopeRows);
-      setScopeId((current) => current || scopeRows[0]?.id || "");
+      setScopeId((current) => current || activeScope);
       setHistory(batches);
       setServiceOnline(true);
     } catch (reason) {
       setServiceOnline(false);
       if (reason instanceof Error) setBackendConfig((current) => ({ ...current, online: false, error: reason.message }));
     }
-  }, []);
+  }, [scopeId]);
 
   useEffect(() => {
     void refresh();
@@ -196,12 +197,13 @@ function App() {
     setError("");
     setNotice("Scanning selected folder and hashing supported documents…");
     try {
-      const batch = await request<ImportBatch>(backendConfig, "/imports/scan", {
+      const scopePath = `/scopes/${encodeURIComponent(scopeId)}/imports`;
+      const batch = await request<ImportBatch>(backendConfig, `${scopePath}/scan`, {
         method: "POST",
-        body: JSON.stringify({ selected_folder: folder, scope_id: scopeId }),
+        body: JSON.stringify({ selected_folder: folder }),
       });
       setNotice(`Found ${batch.file_count} files. Parsing supported, non-duplicate documents…`);
-      const processed = await request<ImportBatch>(backendConfig, `/imports/${batch.id}/process`, { method: "POST" });
+      const processed = await request<ImportBatch>(backendConfig, `${scopePath}/${encodeURIComponent(batch.id)}/process`, { method: "POST" });
       setActiveBatch(processed);
       await loadBatchPanel(processed, 1, reviewFilter, backendConfig);
       setNotice(`Import finished: ${processed.record_count} staged extraction rows; ${processed.overlap_candidate_count ?? 0} possible overlaps flagged for review. No rows were posted to the accounting register.`);
@@ -216,7 +218,7 @@ function App() {
 
   const openBatch = async (id: string) => {
     try {
-      const batch = await request<ImportBatch>(backendConfig, `/imports/${id}`);
+      const batch = await request<ImportBatch>(backendConfig, `/scopes/${encodeURIComponent(scopeId)}/imports/${encodeURIComponent(id)}`);
       setActiveBatch(batch);
       setReviewFilter("all");
       await loadBatchPanel(batch, 1, "all", backendConfig);
@@ -263,7 +265,11 @@ function App() {
     setBusy(true);
     setError("");
     try {
-      const processed = await request<ImportBatch>(backendConfig, `/imports/${activeBatch.id}/process`, { method: "POST" });
+      const processed = await request<ImportBatch>(
+        backendConfig,
+        `/scopes/${encodeURIComponent(activeBatch.scope_id)}/imports/${encodeURIComponent(activeBatch.id)}/process`,
+        { method: "POST" },
+      );
       setActiveBatch(processed);
       await loadBatchPanel(processed, 1, reviewFilter, backendConfig);
       setNotice("Eligible failed files were retried. Review the updated file statuses below.");
@@ -273,6 +279,19 @@ function App() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const changeScope = (nextScope: string) => {
+    // Nothing from the previous scope stays on screen; history reloads for the new scope.
+    setScopeId(nextScope);
+    setHistory([]);
+    setActiveBatch(null);
+    setDocuments([]);
+    setRecordPage(null);
+    setOverlaps([]);
+    setSelectedRecord(null);
+    setNotice("");
+    setError("");
   };
 
   const selectedScope = scopes.find((scope) => scope.id === scopeId);
@@ -309,7 +328,7 @@ function App() {
           </div>
           <div className="scope-control">
             <label htmlFor="scope">ACCOUNTING SCOPE</label>
-            <select id="scope" value={scopeId} onChange={(event) => setScopeId(event.target.value)} disabled={!scopes.length || busy}>
+            <select id="scope" value={scopeId} onChange={(event) => changeScope(event.target.value)} disabled={!scopes.length || busy}>
               {scopes.map((scope) => <option key={scope.id} value={scope.id}>{scope.name}</option>)}
             </select>
           </div>
