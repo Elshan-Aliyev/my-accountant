@@ -51,6 +51,13 @@ def backup_directory(db_path: Path) -> Path:
     return db_path.parent / "backups"
 
 
+def evidence_directory(db_path: Path) -> Path:
+    """Where verified copies of imported originals are kept: an app-owned folder beside the database."""
+    if value := os.environ.get("ACCOUNTING_EVIDENCE_DIR"):
+        return Path(value).expanduser().resolve()
+    return db_path.parent / "evidence"
+
+
 def require_local_token(authorization: str | None = Header(default=None)) -> None:
     expected = os.environ.get("ACCOUNTING_API_TOKEN", "")
     if not expected:
@@ -199,7 +206,7 @@ def process_import(scope_id: str, batch_id: str) -> dict:
     """Process a scanned batch, or retry its failed files; the batch must belong to the scope."""
     try:
         with _connection() as connection:
-            return process_scoped_batch(connection, scope_id, batch_id)
+            return process_scoped_batch(connection, scope_id, batch_id, evidence_directory(database_path()))
     except ImportErrorDetail as exc:
         raise _http_error(exc, 409) from exc
 

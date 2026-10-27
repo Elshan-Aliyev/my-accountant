@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from accounting.db import CROSS_SCOPE_ERROR, CROSS_SCOPE_MESSAGE
+from accounting.evidence import EVIDENCE_MESSAGES, EvidenceError, evidence_root, preserve_evidence
 
 SUPPORTED = {".csv": "csv", ".xls": "xls", ".xlsx": "xlsx", ".pdf": "pdf", ".jpg": "jpeg", ".jpeg": "jpeg"}
 MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -623,7 +624,10 @@ def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> d
 def _read_verified(path: Path, expected_hash: str) -> bytes:
     if path.is_symlink():
         raise ImportErrorDetail("source_changed")
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise ImportErrorDetail("source_unreadable") from exc
     if len(data) > MAX_FILE_BYTES or hashlib.sha256(data).hexdigest() != expected_hash:
         raise ImportErrorDetail("source_changed")
     return data
@@ -673,7 +677,12 @@ def _record_file_failure(connection: sqlite3.Connection, file_id: str, file_audi
         raise
 
 
-def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, Any]:
+def process_batch(connection: sqlite3.Connection, batch_id: str, evidence_dir: Path | None = None) -> dict[str, Any]:
+    """Stage a batch's discovered and retryable files.
+
+    Each file is read once and checked against its scanned hash; a verified copy of those exact bytes is
+    kept as evidence (see ``accounting.evidence``) before they are parsed.
+    """
     batch = connection.execute("SELECT id,status,scope_id FROM import_batches WHERE id=?", (batch_id,)).fetchone()
     if batch is None:
         raise ImportErrorDetail(NOT_FOUND)
@@ -703,6 +712,11 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
         try:
             file_reasons: set[str] = set()
             data = _read_verified(Path(file["original_path"]), file["sha256"])
+            stage = "evidence"
+            evidence_outcome = preserve_evidence(
+                evidence_dir or evidence_root(connection), batch["scope_id"], file["document_id"], data, file["sha256"])
+            file_audit["evidence"] = evidence_outcome  # true from here on, whatever happens to the staging
+            stage = "parse"
             records, page_count = _parse_document(file["detected_format"], data)
             stage = "state"
             # Existence-only check: nothing about the other scope's import is read or returned.
@@ -748,6 +762,9 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
                 outcome["reason_code"] = error_code
             # Same savepoint as the staged rows: the event exists only if the staging commits.
             stage = "audit"
+            _audit(connection, "import_evidence_preserved", "source_document", file["document_id"],
+                   {"scope_id": batch["scope_id"], "batch_id": batch_id, "document_id": file["document_id"],
+                    "outcome": evidence_outcome, "sha256": file["sha256"]})
             _audit(connection, "import_file_processed", "import_batch_file", file["id"], file_audit | outcome)
             stage = "state"
             connection.execute("RELEASE SAVEPOINT process_import_file")
@@ -755,6 +772,8 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
         except Exception as exc:
             if isinstance(exc, ImportErrorDetail) and stage == "parse":
                 code, message = str(exc), "Source file changed or could not be verified."
+            elif isinstance(exc, EvidenceError):
+                code, message = exc.code, EVIDENCE_MESSAGES[exc.code]
             else:
                 code, message = _FILE_FAILURES[stage]
             _record_file_failure(connection, file["id"], file_audit, code, message)
@@ -933,10 +952,11 @@ def scoped_batch_detail(connection: sqlite3.Connection, scope_id: str, batch_id:
     return batch_detail(connection, batch_id)
 
 
-def process_scoped_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> dict[str, Any]:
+def process_scoped_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str,
+                         evidence_dir: Path | None = None) -> dict[str, Any]:
     """Process or retry a batch only when it belongs to the requested scope."""
     _require_batch(connection, scope_id, batch_id)
-    return process_batch(connection, batch_id)
+    return process_batch(connection, batch_id, evidence_dir)
 
 
 def scopes(connection: sqlite3.Connection) -> list[dict[str, str]]:

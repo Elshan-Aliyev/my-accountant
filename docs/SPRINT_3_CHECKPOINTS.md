@@ -125,6 +125,42 @@ In every case the file's staged rows roll back with its savepoint, so no success
 - `npm run build` (includes `tsc -b`) OK, `compileall` clean, `cargo test` 2 passed.
 - Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged.
 
-**Remaining limitations**
+**Remaining limitations (hardening)**
 - The frontend tests cover the loader logic, not React rendering. Component-level tests (account selection, review/edit, posting flows) remain in Increment 8 with Vitest.
 - If a file's failure itself cannot be recorded, `process_batch` raises (HTTP 500 with no details) and the batch stays `processing` until the next app start runs recovery.
+
+## Increment 3 — Verified backups and original import evidence (2026-10-27, awaiting review)
+
+**Backup service (`backend/accounting/backup.py`)**
+- `create_verified_backup(connection, dir, label)` is used by migrations, unchanged in contract. New `backup_database(path, dir, label)` backs up a database file through a read-only connection. New `verify_backup(backup, manifest=None)` independently re-verifies an existing backup.
+- All of them use one verifier, `_verify_backup`. It checks: the file exists; it opens read-only; `integrity_check` is `ok`; `foreign_key_check` is empty; schema versions and a **schema fingerprint** (hash of every table, index and trigger definition) match; row counts per table match. `verify_backup` additionally checks the manifest: the file is not the source database (`not_distinct`), and its path, size, SHA-256, counts, versions and fingerprint match (`manifest_mismatch`). A missing or unreadable manifest is rejected.
+- Failures raise `BackupVerificationError` with a safe `code`: `backup_missing`, `backup_unreadable`, `integrity_failed`, `foreign_key_violations`, `schema_mismatch`, `counts_mismatch`, `manifest_missing`, `manifest_unreadable`, `manifest_mismatch`, `not_distinct` or `source_missing`.
+- Writes: the backup file is created exclusively (never overwrites), and the manifest is written exclusively last. Success is returned only after both. A failed attempt removes only the file it created itself. The manifest now records `manifest_version`, `status`, source/backup paths, sizes, SHA-256, source and backup schema versions, fingerprint and counts.
+- Concurrency: the copy uses SQLite's backup API on a connection that the service's single-instance lock makes the only writer, so the source cannot change between the state snapshot and the copy.
+- Migration safety is unchanged: an existing database is upgraded only after a verified backup. A missing location or a failed backup leaves it byte-identical (Increment 1 tests still pass).
+- **Retention: no pruning or deletion.** Pre-migration backups accumulate in `%LOCALAPPDATA%\Accounting Intelligence Backups\pre-migration`, one full database copy per migration run. A retention policy needs a user decision.
+
+**Original-file evidence (`backend/accounting/evidence.py`, wired into `process_batch`)**
+- Location: `<app data>\evidence\<scope_id>\<document_id>.evidence` (override with `ACCOUNTING_EVIDENCE_DIR`). Both parts are validated internal identifiers; user file names are never used as storage paths. The scope-owned `source_documents` row (migration 3) is the link, and its `sha256` is the expected hash. **No schema change.**
+- When: during processing, from the exact hash-verified bytes that are then parsed (`_read_verified`). Same-scope duplicates are never processed, so they get no extra copies. Cross-scope matches have their own document and their own evidence under their own scope folder, and keep the `cross_scope_duplicate` review.
+- How: exclusive temporary file → flush + fsync → re-hash → `os.link` into place, which fails instead of overwriting. The final path only ever holds complete, verified bytes. The current attempt deletes only its own `.partial` file.
+- Consistency with SQLite (not atomic, by design): evidence is written first. If the database work then fails or the process stops, the verified evidence stays and the retry re-verifies and reuses it (`verified_existing`). An existing file whose hash does not match is never overwritten or deleted; it is reported as `evidence_integrity_failed` for manual review.
+- Failure codes (the file becomes `failed` and retryable, with 0 staged rows): `source_unreadable`, `source_changed`, `evidence_dir_unavailable`, `evidence_write_failed`, `evidence_integrity_failed` and `evidence_identifier_invalid`. A failure after evidence was secured keeps its own code (`parse_failed`, `state_write_failed` or `audit_write_failed`), and its event records `"evidence": "written"` or `"verified_existing"`.
+- Scope isolation: `evidence_status(connection, root, scope_id, document_id)` resolves only within the scope (`Import resource not found` otherwise, including for hashes) and never returns a path. No evidence download API was added.
+
+**Audit**
+- New `import_evidence_preserved` event (entity: source document; payload: scope, batch, document ID, outcome `written` / `verified_existing`, SHA-256). It is written in the same savepoint as the staged rows, so it never commits without a successful, verified copy.
+- `import_file_processed` now carries `evidence`. Evidence failures use `import_file_processed` with `outcome: failed` and the evidence reason code; there is no separate failure event.
+- Payloads hold no paths, file names or contents. There is no audit read API.
+
+**Evidence**
+- pytest: 104 passed (77 + 8 backup-service + 19 evidence), 1 warning (Starlette `httpx` deprecation, unchanged). Subsets: backup + evidence 27; migration 3 + cross-scope 18; scope API + audit 21; recovery/duplicates/retry/schema/packaging 38.
+- Frontend 5/5, `npm run build` OK, `compileall` clean, `cargo test` 2 passed.
+- `backend/tests/conftest.py` points `ACCOUNTING_EVIDENCE_DIR` and `ACCOUNTING_BACKUP_DIR` at each test's temporary directory. No real `pre-migration` or app-data `evidence` folder was created.
+- Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged.
+
+**Remaining risks**
+- Evidence storage grows by the size of every distinct imported file per scope, with no pruning. The evidence folder lives in app data, so backups of the database alone do not include it. Backup of evidence and an end-to-end restore are not implemented.
+- A crash between writing the temporary file and linking it can leave an orphan `.partial` file. It is harmless and never treated as evidence, but nothing removes it.
+- Evidence is captured when a file is processed, not when it is scanned. The desktop UI always processes immediately after scanning.
+- Not yet exercised in the packaged or installed app (planned for Increment 9).

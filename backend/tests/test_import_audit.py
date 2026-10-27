@@ -69,7 +69,8 @@ def test_processing_records_file_and_batch_outcomes(tmp_path):
     result = process_batch(connection, batch["id"])
     file_events = {e["entity_id"]: e["after"] for e in events(connection, "import_file_processed")}
     assert file_events[file_id(connection, batch["id"], "statement.csv")] == {
-        "scope_id": PERSONAL, "batch_id": batch["id"], "attempt": "initial", "outcome": "parsed", "record_count": 2, "review_reason_codes": []}
+        "scope_id": PERSONAL, "batch_id": batch["id"], "attempt": "initial", "outcome": "parsed", "record_count": 2,
+        "review_reason_codes": [], "evidence": "written"}
     assert file_events[file_id(connection, batch["id"], "odd.csv")]["outcome"] == "review"
     assert file_events[file_id(connection, batch["id"], "odd.csv")]["review_reason_codes"] == ["unrecognized_date"]
     batch_events = events(connection, "import_batch_processed")
