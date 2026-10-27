@@ -207,3 +207,30 @@ The result is laid out like the app's data folder (`accounting.sqlite3` and `evi
 - No retention or pruning, and nothing creates recovery sets automatically. Each set is a full copy of the database plus evidence, so disk use grows with every set.
 - Restore produces a separate folder; switching the app to restored data is a manual, future workflow.
 - Creating a set reads all evidence into memory one file at a time (imports are capped at 50 MB per file).
+
+### Increment 3 final restore-safety verification (2026-10-27, awaiting review)
+
+Fault-injection tests in `backend/tests/test_recovery_safety.py` (12 cases, deterministic, synthetic data). They patch the internal copy and check steps and the `os.rename` / `shutil.rmtree` calls as `recovery.py` sees them.
+
+| Check | Result on `1cfb1b1` | After fix |
+| --- | --- | --- |
+| A1 failure while staging (after DB + 1 evidence copied) | pass: no target, staging removed, unrelated files and source set unchanged | pass |
+| A2 failure in the staged re-verification | pass | pass |
+| A3 publication (rename) failure, new target | pass | pass |
+| A3 publication failure, **pre-existing empty target** | **FAIL: the empty folder had been removed before the rename and was not put back** | pass: the empty folder is restored |
+| A4 cleanup failure after a restore failure | **FAIL: cleanup errors were silently ignored** | pass: primary error preserved; marked `cleanup_incomplete` plus a path-free note; leftover `.restore-` folder is rejected (`staging_directory`) |
+| A4 leftover create staging (`.partial-`, manifest already written) | **FAIL: it would have passed `verify_recovery_set` and could be used as a restore source** | pass: `verify_recovery_set` and restore reject staging folders (`staging_directory`) |
+| A5 retry after failure | pass: succeeds once, then `target_not_empty`, contents unchanged | pass |
+| B1 existing recovery set at the destination name | pass: `FileExistsError`, original byte-identical and still verifies | pass |
+| B2 destination folder with unrelated content | pass: refused, contents unchanged | pass |
+| B3 destination appearing at publication | pass: Windows `rename` refuses an existing directory; staging removed; intruder untouched | pass |
+| B4 destination or restore target is a regular file; destination parent is a file | pass: refused, files unchanged | pass |
+
+**Fixes (`backend/accounting/recovery.py`, narrow):**
+- `_discard_staging` replaces `rmtree(..., ignore_errors=True)` in both create and restore. It never masks the original error and reports incomplete cleanup on that error.
+- The public `verify_recovery_set` rejects `.partial-` / `.restore-` directories. Creation uses the internal `_verify` for its own staging self-check.
+- Restore re-creates a caller-provided empty target if publication fails.
+
+**Evidence:** pytest 136 passed (124 + 12), 1 warning (Starlette `httpx`, unchanged). Recovery-focused 40. `compileall` clean, frontend 5/5, `npm run build` OK, `cargo test` 2 passed. Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged; no real `pre-migration` or app-data `evidence` folder was created.
+
+**Remaining limits:** publication relies on Windows `rename`, which never replaces an existing directory; on POSIX, `rename` can replace an *empty* directory created in the instant between the existence check and the rename. A leftover staging folder from a failed cleanup stays on disk (clearly named and rejected by every reader) until removed manually.

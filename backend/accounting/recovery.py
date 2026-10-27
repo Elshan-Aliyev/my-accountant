@@ -88,6 +88,24 @@ def _copy_verified(source: Path, target: Path, expected_sha256: str) -> int:
     return len(data)
 
 
+_STAGING_MARKERS = (".partial-", ".restore-")
+
+
+def _discard_staging(staging: Path, error: BaseException) -> None:
+    """Remove this attempt's own staging directory without hiding the error that caused the removal.
+
+    If removal fails, the original error still propagates; it is marked ``cleanup_incomplete`` (with a
+    path-free note), and the leftover keeps its ``.partial-``/``.restore-`` name, which every reader rejects.
+    """
+    try:
+        shutil.rmtree(staging)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        error.cleanup_incomplete = True  # type: ignore[attr-defined]
+        error.add_note("cleanup_incomplete: an incomplete staging directory was left behind and is not a recovery set")
+
+
 def _write_manifest(path: Path, manifest: dict[str, Any]) -> None:
     with open(path, "x", encoding="utf-8") as handle:
         json.dump(manifest, handle, indent=1, sort_keys=True)
@@ -201,8 +219,17 @@ def _load_manifest(set_dir: Path) -> dict[str, Any]:
 
 
 def verify_recovery_set(set_dir: str | Path) -> dict[str, Any]:
-    """Independently verify every artifact of a recovery set. Raises RecoveryError with a safe code."""
-    set_dir = Path(set_dir)
+    """Independently verify every artifact of a recovery set. Raises RecoveryError with a safe code.
+
+    A staging directory left by an interrupted create or restore is never a recovery set, even when its
+    contents happen to be complete.
+    """
+    if any(marker in Path(set_dir).name for marker in _STAGING_MARKERS):
+        raise RecoveryError("staging_directory")
+    return _verify(Path(set_dir))
+
+
+def _verify(set_dir: Path) -> dict[str, Any]:
     if set_dir.is_symlink() or getattr(set_dir, "is_junction", lambda: False)():
         raise RecoveryError("unsafe_entry")
     if not set_dir.is_dir():
@@ -285,12 +312,12 @@ def create_recovery_set(database_path: str | Path, evidence_dir: str | Path, des
             "documents_without_evidence": without,
         }
         _write_manifest(staging / MANIFEST_NAME, manifest)
-        verify_recovery_set(staging)  # independent check of everything just written
+        _verify(staging)  # independent check of everything just written
         if final.exists():
             raise FileExistsError(name)
-        os.rename(staging, final)  # publish only a verified set
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        os.rename(staging, final)  # publish only a verified set; on Windows this never replaces a destination
+    except BaseException as error:
+        _discard_staging(staging, error)
         raise
     return manifest | {"set_name": name}
 
@@ -316,6 +343,7 @@ def restore_recovery_set(set_dir: str | Path, target_dir: str | Path) -> dict[st
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = target.parent / f".{target.name}.restore-{uuid.uuid4().hex}"
     staging.mkdir()  # new and unique: the only directory this call may remove
+    removed_empty_target = False
     try:
         _copy_verified(set_dir / DATABASE_NAME, staging / RESTORED_DATABASE_NAME, manifest["database"]["sha256"])
         for entry in manifest["evidence"]:
@@ -328,9 +356,15 @@ def restore_recovery_set(set_dir: str | Path, target_dir: str | Path) -> dict[st
             if any(target.iterdir()):
                 raise RecoveryError("target_not_empty")
             target.rmdir()  # empty, checked just above
+            removed_empty_target = True
         os.rename(staging, target)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+    except BaseException as error:
+        if removed_empty_target and not target.exists():
+            try:
+                target.mkdir()  # put back the empty folder the caller provided
+            except OSError:
+                pass
+        _discard_staging(staging, error)
         raise
     return {"status": "restored", "evidence_count": manifest["evidence_count"],
             "documents_without_evidence": len(manifest["documents_without_evidence"]),
