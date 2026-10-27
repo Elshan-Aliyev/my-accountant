@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -363,8 +363,83 @@ def repair_cross_scope_skips(connection: sqlite3.Connection) -> int:
 
 
 _MIGRATIONS[3] = _migration_3
+
+ACCOUNT_TYPES = ("chequing", "savings", "credit_card", "cash", "other")
+
+
+def account_name_key(name: str) -> str:
+    """Uniqueness key for account names within a scope: whitespace collapsed, case-insensitive."""
+    return " ".join(name.split()).casefold()
+
+
+def _migration_4(connection: sqlite3.Connection) -> None:
+    """Turn ``bank_accounts`` into scope-owned financial accounts (table rebuild, same table name).
+
+    The name is kept so the existing ``transactions(account_id, scope_id)`` composite foreign key, which
+    already stops a transaction from using another scope's account, keeps working unchanged. Existing rows
+    are reshaped, never invented: the old required ``account_identifier`` becomes the name, and the column
+    is kept (now optional) so no data is lost.
+    """
+    connection.execute("BEGIN IMMEDIATE")
+    types = ", ".join(f"'{value}'" for value in ACCOUNT_TYPES)
+    connection.execute(
+        f"""CREATE TABLE bank_accounts_v4 (
+            id TEXT PRIMARY KEY,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 80),
+            name_key TEXT NOT NULL CHECK (length(name_key) BETWEEN 1 AND 80),
+            account_type TEXT NOT NULL CHECK (account_type IN ({types})),
+            currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency GLOB '[A-Z][A-Z][A-Z]'),
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            institution_name TEXT,
+            account_identifier TEXT,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            UNIQUE(scope_id, name_key),
+            UNIQUE(scope_id, account_identifier),
+            UNIQUE(id, scope_id)
+        )"""
+    )
+    seen: set[tuple[str, str]] = set()
+    for account_id, scope_id, institution, identifier, currency, is_active in connection.execute(
+            "SELECT id, scope_id, institution_name, account_identifier, currency, is_active FROM bank_accounts ORDER BY rowid").fetchall():
+        name = " ".join(str(identifier).split())
+        key = account_name_key(name)
+        if not key or (scope_id, key) in seen or len(name) > 80:
+            raise RuntimeError(f"Account {account_id} cannot be given a unique name automatically; migration 4 needs manual review")
+        seen.add((scope_id, key))
+        connection.execute(
+            "INSERT INTO bank_accounts_v4(id,scope_id,name,name_key,account_type,currency,is_active,institution_name,account_identifier) "
+            "VALUES (?,?,?,?,'other',?,?,?,?)",
+            (account_id, scope_id, name, key, str(currency).upper(), is_active, institution, identifier),
+        )
+    connection.execute("DROP TABLE bank_accounts")
+    connection.execute("ALTER TABLE bank_accounts_v4 RENAME TO bank_accounts")
+    connection.execute("CREATE INDEX accounts_scope_idx ON bank_accounts(scope_id)")
+    connection.execute(
+        "CREATE TRIGGER bank_accounts_scope_immutable BEFORE UPDATE OF scope_id ON bank_accounts "
+        "WHEN NEW.scope_id IS NOT OLD.scope_id BEGIN SELECT RAISE(ABORT, 'account scope is immutable'); END"
+    )
+    connection.execute(
+        "CREATE TRIGGER bank_accounts_no_delete BEFORE DELETE ON bank_accounts "
+        "BEGIN SELECT RAISE(ABORT, 'accounts are deactivated, never deleted'); END"
+    )
+    _verify_account_rebuild(connection)
+
+
+def _verify_account_rebuild(connection: sqlite3.Connection) -> None:
+    """Refuse to commit migration 4 unless references and integrity are intact."""
+    violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+    if violations:
+        raise RuntimeError(f"migration 4 produced {len(violations)} foreign-key violations")
+    integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+    if integrity != "ok":
+        raise RuntimeError(f"migration 4 integrity_check returned {integrity!r}")
+
+
+_MIGRATIONS[4] = _migration_4
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
-_REBUILD_MIGRATIONS = {3}
+_REBUILD_MIGRATIONS = {3, 4}
 
 
 def connect(database: str | Path = "accounting.sqlite3") -> sqlite3.Connection:

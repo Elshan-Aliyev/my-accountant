@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import accounting.recovery as recovery
-from accounting.db import connect, migrate
+from accounting.db import SCHEMA_VERSION, connect, migrate
 from accounting.evidence import evidence_path
 from accounting.imports import process_batch, scan_folder
 from accounting.recovery import RecoveryError, create_recovery_set, restore_recovery_set, verify_recovery_set
@@ -78,7 +78,7 @@ def test_recovery_set_contains_database_and_all_evidence(app):
         data = (set_dir / entry["path"]).read_bytes()
         assert sha(data) == entry["sha256"] and len(data) == entry["size"]
     assert manifest["database"]["sha256"] == sha((set_dir / "database.sqlite3").read_bytes())
-    assert manifest["database"]["schema_versions"] == [1, 2, 3]
+    assert manifest["database"]["schema_versions"] == list(range(1, SCHEMA_VERSION + 1))
     assert verify_recovery_set(set_dir)["status"] == "verified"
     assert app["db"].read_bytes() == db_before
     text = json.dumps(manifest)
@@ -244,7 +244,7 @@ def test_restore_into_empty_target_reproduces_database_and_evidence(app):
     restored = connect(target / "accounting.sqlite3")
     assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert restored.execute("PRAGMA foreign_key_check").fetchall() == []
-    assert [r[0] for r in restored.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3]
+    assert [r[0] for r in restored.execute("SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, SCHEMA_VERSION + 1))
     for doc_id, scope, digest in restored.execute("SELECT id, scope_id, sha256 FROM source_documents"):
         stored = target / "evidence" / scope / f"{doc_id}.evidence"
         assert sha(stored.read_bytes()) == digest

@@ -6,7 +6,9 @@ import pytest
 
 import accounting.backup as backup
 from accounting.backup import BackupVerificationError, backup_database, verify_backup
-from accounting.db import connect, migrate
+from accounting.db import SCHEMA_VERSION, connect, migrate
+
+ALL_VERSIONS = list(range(1, SCHEMA_VERSION + 1))
 
 
 def sha(path):
@@ -32,13 +34,13 @@ def test_backup_is_created_verified_and_independently_readable(tmp_path):
     assert backup_path.is_file() and backup_path.with_suffix(".json").is_file()
     assert backup_path.resolve() != source.resolve()
     assert manifest["source_sha256"] == before and manifest["backup_sha256"] == sha(backup_path)
-    assert manifest["source_schema_versions"] == manifest["backup_schema_versions"] == [1, 2, 3]
+    assert manifest["source_schema_versions"] == manifest["backup_schema_versions"] == ALL_VERSIONS
     assert manifest["integrity_check"] == "ok" and manifest["foreign_key_violations"] == 0
     assert manifest["table_counts"]["import_batches"] == 1
     assert sha(source) == before  # backing up never changes the source
 
     result = verify_backup(backup_path)
-    assert result["status"] == "verified" and result["schema_versions"] == [1, 2, 3]
+    assert result["status"] == "verified" and result["schema_versions"] == ALL_VERSIONS
     independent = sqlite3.connect(f"file:{backup_path.as_posix()}?mode=ro", uri=True)
     assert independent.execute("SELECT COUNT(*) FROM import_batches").fetchone()[0] == 1
     independent.close()

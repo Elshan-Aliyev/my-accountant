@@ -233,4 +233,34 @@ Fault-injection tests in `backend/tests/test_recovery_safety.py` (12 cases, dete
 
 **Evidence:** pytest 136 passed (124 + 12), 1 warning (Starlette `httpx`, unchanged). Recovery-focused 40. `compileall` clean, frontend 5/5, `npm run build` OK, `cargo test` 2 passed. Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged; no real `pre-migration` or app-data `evidence` folder was created.
 
-**Remaining limits:** publication relies on Windows `rename`, which never replaces an existing directory; on POSIX, `rename` can replace an *empty* directory created in the instant between the existence check and the rename. A leftover staging folder from a failed cleanup stays on disk (clearly named and rejected by every reader) until removed manually.
+**Remaining limits (restore safety):** publication relies on Windows `rename`, which never replaces an existing directory; on POSIX, `rename` can replace an *empty* directory created in the instant between the existence check and the rename. A leftover staging folder from a failed cleanup stays on disk (clearly named and rejected by every reader) until removed manually.
+
+## Increment 4 — Migration 4 and scoped financial accounts (2026-10-27, awaiting review)
+
+**Schema (migration 4, `_migration_4` in `backend/accounting/db.py`).** The Sprint 1 `bank_accounts` table already had `UNIQUE(id, scope_id)`, and `transactions` already had `FOREIGN KEY(account_id, scope_id) REFERENCES bank_accounts(id, scope_id) ON DELETE RESTRICT`. That composite FK already prevents a transaction in one scope from using another scope's account, so no new transaction relationship was added. The table lacked a name, type and timestamps, and required an `account_identifier`. It is rebuilt with SQLite's procedure (FK off outside the transaction, `BEGIN IMMEDIATE`, verify, commit), **keeping its name** so the composite FK keeps working:
+- `name` (1–80 chars) and `name_key` (whitespace collapsed + case-folded), `UNIQUE(scope_id, name_key)`; the same name is allowed in the other scope.
+- `account_type` CHECK in `chequing`, `savings`, `credit_card`, `cash`, `other`; `currency` CHECK `[A-Z]{3}` (the API accepts the importer's 7 codes); `is_active` CHECK 0/1; `created_at`, `updated_at`.
+- `account_identifier` and `institution_name` kept, now **optional** and unused by the API; full account numbers are never needed.
+- Triggers: `bank_accounts_scope_immutable` (no scope changes) and `bank_accounts_no_delete` (accounts are deactivated, so IDs are never reused).
+- Existing rows are reshaped, never invented: the old identifier becomes the name and the type becomes `other`. Names that collide after normalisation stop the migration for manual review. Migration 3 is unchanged. The standard verified pre-migration backup (label `pre-v4`) and fail-closed behaviour apply.
+
+**Operations (`backend/accounting/accounts.py`, routes in `main.py`)**
+- `GET /scopes/{scope_id}/accounts` (active first, then by name), `GET /scopes/{scope_id}/accounts/{account_id}`, `POST /scopes/{scope_id}/accounts` (`name`, `account_type`, `currency`; 201), `PATCH /scopes/{scope_id}/accounts/{account_id}` (any of `name`, `account_type`, `currency`), `POST /scopes/{scope_id}/accounts/{account_id}/deactivate`. There is no delete route (DELETE → 405).
+- Request bodies forbid unknown fields, so `scope_id`, `is_active` and account numbers are rejected with 422, and client-supplied ownership is never trusted. Invalid names, types and currencies → 422. Duplicate name in scope → 409. Changing the currency of an account already referenced by a transaction → 409. Renaming and deactivating keep references intact.
+- An unknown scope, an unknown account and another scope's account all return the identical `404 {"detail": "Account not found"}`, and attempts change nothing.
+- Audit (`account_created`, `account_updated` with `changed_fields`, `account_deactivated`) is written in the same transaction. It records scope, type, currency and status, **never the name**. A no-op update, a repeated deactivation or a rejected request writes no event.
+
+**UI.** A "Financial accounts" section on the existing page (no new navigation) lists the selected scope's accounts and lets the user register (name, type, currency), edit name/type, and deactivate (with confirmation). It reuses the stale-response-safe loader from Increment 2. The list clears immediately on a scope switch, and a create/update result is applied only to the list of its own scope. The `request` helper turns structured 422 bodies into a plain sentence.
+
+**Posting prerequisite.** A transaction must reference a registered, active account in its own scope before it can be posted. The schema enforces scope consistency (composite FK); the active check and staged-row assignment belong to Increments 5–6. Imports and staging do not require accounts.
+
+**Evidence**
+- pytest: 161 passed (136 + 7 migration-4 + 18 account API), 1 warning (Starlette `httpx`, unchanged). Six existing tests that hard-coded "latest schema = 3" now derive the expected versions from `SCHEMA_VERSION`, and three Sprint 1 schema tests insert accounts with the new required columns.
+- Frontend: 11/11 (5 existing + 6 account tests). `npm run build` (`tsc -b`) OK. `compileall` clean. `cargo test` 2 passed.
+- Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged.
+
+**Remaining limitations**
+- The account UI has not been rendered in the desktop app. Running the dev shell would open the live app-data database, and migration 4 must not run on it; check in Increment 9. Frontend tests cover the helper logic, not React rendering.
+- There is no reactivation operation.
+- Only the 7 currencies the importer recognises are accepted.
+- Accounts are not yet linked to staged rows or statement identifiers (Increment 5).

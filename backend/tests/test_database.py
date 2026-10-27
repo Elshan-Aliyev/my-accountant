@@ -2,7 +2,10 @@ import sqlite3
 
 import pytest
 
-from accounting.db import _migration_1, migrate
+from accounting.db import SCHEMA_VERSION, _migration_1, migrate
+
+ALL_VERSIONS = list(range(1, SCHEMA_VERSION + 1))
+ACCOUNT_INSERT = "INSERT INTO bank_accounts(id, scope_id, name, name_key, account_type, currency) VALUES (?, ?, ?, ?, 'chequing', 'CAD')"
 
 
 def initialized_db() -> sqlite3.Connection:
@@ -33,7 +36,7 @@ def test_migration_creates_sprint_one_schema_and_is_idempotent():
         "import_batch_files",
         "import_records",
     } <= tables
-    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations")] == [1, 2, 3]
+    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations")] == ALL_VERSIONS
 
 
 def test_sprint_one_database_migrates_forward_without_losing_existing_rows(tmp_path):
@@ -55,7 +58,7 @@ def test_sprint_one_database_migrates_forward_without_losing_existing_rows(tmp_p
     connection.commit()
 
     migrate(connection, backup_dir=tmp_path / "backups")
-    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3]
+    assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == ALL_VERSIONS
     assert len(list((tmp_path / "backups").glob("*.json"))) == 1
     preserved = connection.execute(
         "SELECT scope_id,description,original_amount_minor FROM transactions WHERE id='legacy-tx'"
@@ -73,8 +76,8 @@ def test_personal_and_business_records_are_separate_by_scope():
         [("personal", "Personal", "personal"), ("business", "Business", "business")],
     )
     connection.executemany(
-        "INSERT INTO bank_accounts(id, scope_id, account_identifier) VALUES (?, ?, ?)",
-        [("p-account", "personal", "checking"), ("b-account", "business", "checking")],
+        ACCOUNT_INSERT,
+        [("p-account", "personal", "Checking", "checking"), ("b-account", "business", "Checking", "checking")],
     )
     connection.executemany(
         "INSERT INTO transactions(id, scope_id, account_id, description) VALUES (?, ?, ?, ?)",
@@ -93,10 +96,7 @@ def test_transaction_scope_cannot_reference_account_in_another_scope():
         "INSERT INTO accounting_scopes(id, name, scope_type) VALUES (?, ?, ?)",
         [("personal", "Personal", "personal"), ("business", "Business", "business")],
     )
-    connection.execute(
-        "INSERT INTO bank_accounts(id, scope_id, account_identifier) VALUES (?, ?, ?)",
-        ("p-account", "personal", "checking"),
-    )
+    connection.execute(ACCOUNT_INSERT, ("p-account", "personal", "Checking", "checking"))
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute(
             "INSERT INTO transactions(id, scope_id, account_id) VALUES (?, ?, ?)",

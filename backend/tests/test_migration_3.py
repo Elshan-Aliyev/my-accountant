@@ -92,8 +92,8 @@ def snapshot(connection, table):
 def test_fresh_database_migrates_to_v3_without_backup():
     connection = sqlite3.connect(":memory:")
     migrate(connection)
-    assert SCHEMA_VERSION == 3
-    assert [r[0] for r in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3]
+    assert SCHEMA_VERSION >= 3
+    assert [r[0] for r in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, SCHEMA_VERSION + 1))
     columns = [r[1] for r in connection.execute("PRAGMA table_info(source_documents)")]
     assert "scope_id" in columns
     assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 0  # unchanged from the caller's setting
@@ -108,7 +108,7 @@ def test_populated_v2_database_is_backed_up_verified_and_migrated(tmp_path):
     migrate(connection, backup_dir=tmp_path / "backups")
 
     backups = sorted((tmp_path / "backups").glob("*.sqlite3"))
-    assert len(backups) == 1 and "pre-v3" in backups[0].name
+    assert len(backups) == 1 and f"pre-v{SCHEMA_VERSION}" in backups[0].name  # labelled with the target version
     manifest = json.loads(backups[0].with_suffix(".json").read_text(encoding="utf-8"))
     assert manifest["source_sha256"] == before_hash
     assert manifest["backup_sha256"] == sha256_file(backups[0])
@@ -119,7 +119,7 @@ def test_populated_v2_database_is_backed_up_verified_and_migrated(tmp_path):
     assert restored.execute("SELECT COUNT(*) FROM import_batch_files").fetchone()[0] == 5
     restored.close()
 
-    assert [r[0] for r in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3]
+    assert [r[0] for r in connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, SCHEMA_VERSION + 1))
     assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []

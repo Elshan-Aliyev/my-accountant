@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
+import { ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import "./styles.css";
 
 type Scope = { id: string; name: string; scope_type: "personal" | "business" };
@@ -86,7 +87,7 @@ async function request<T>(config: BackendConfig, path: string, init?: RequestIni
     let message = `Request failed (${response.status})`;
     try {
       const body = await response.json();
-      message = body.detail ?? message;
+      message = errorDetailMessage(body.detail, response.status);
     } catch {
       // Keep the transport message when the response has no JSON body.
     }
@@ -121,6 +122,19 @@ function App() {
       setHistory,
     );
   }
+  const [accounts, setAccounts] = useState<HistoryView<Account>>({ scopeId: "", items: [], loading: false });
+  const [newAccount, setNewAccount] = useState<{ name: string; account_type: AccountType; currency: string }>({ name: "", account_type: "chequing", currency: "CAD" });
+  const [editing, setEditing] = useState<{ id: string; name: string; account_type: AccountType } | null>(null);
+  const [accountMessage, setAccountMessage] = useState("");
+  const [accountBusy, setAccountBusy] = useState(false);
+  const accountsLoader = useRef<HistoryLoader | null>(null);
+  if (!accountsLoader.current) {
+    // Same stale-response protection as import history: only the current scope's newest list is shown.
+    accountsLoader.current = createHistoryLoader<Account>(
+      (scope, signal) => request<Account[]>(configRef.current, `/scopes/${encodeURIComponent(scope)}/accounts`, { signal }),
+      setAccounts,
+    );
+  }
 
   const refresh = useCallback(async () => {
     if (!isTauri()) {
@@ -138,7 +152,7 @@ function App() {
       setScopes(scopeRows);
       setScopeId((current) => current || scopeRows[0]?.id || "");
       setServiceOnline(true);
-      await historyLoader.current?.load();
+      await Promise.all([historyLoader.current?.load(), accountsLoader.current?.load()]);
     } catch (reason) {
       setServiceOnline(false);
       if (reason instanceof Error) setBackendConfig((current) => ({ ...current, online: false, error: reason.message }));
@@ -152,8 +166,61 @@ function App() {
   }, [refresh]);
 
   useEffect(() => {
-    if (scopeId) void historyLoader.current?.switchScope(scopeId);
+    if (scopeId) {
+      void historyLoader.current?.switchScope(scopeId);
+      void accountsLoader.current?.switchScope(scopeId);
+    }
   }, [scopeId]);
+
+  const runAccountAction = async (action: () => Promise<Account>, done: string) => {
+    setAccountBusy(true);
+    setAccountMessage("");
+    try {
+      const changed = await action();
+      // Applied only if the result belongs to the list currently shown (the user may have switched scope).
+      setAccounts((current) => applyAccountChange(current, changed));
+      setAccountMessage(done);
+      return true;
+    } catch (reason) {
+      setAccountMessage(reason instanceof Error ? reason.message : "The account could not be saved.");
+      return false;
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const registerAccount = async () => {
+    const invalid = validateAccountName(newAccount.name);
+    if (invalid) return setAccountMessage(invalid);
+    const scope = scopeId;
+    const saved = await runAccountAction(
+      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts`, { method: "POST", body: JSON.stringify(newAccount) }),
+      "Account registered.",
+    );
+    if (saved) setNewAccount({ name: "", account_type: newAccount.account_type, currency: newAccount.currency });
+  };
+
+  const saveAccountEdit = async () => {
+    if (!editing) return;
+    const invalid = validateAccountName(editing.name);
+    if (invalid) return setAccountMessage(invalid);
+    const { id, name, account_type } = editing;
+    const scope = scopeId;
+    const saved = await runAccountAction(
+      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name, account_type }) }),
+      "Account updated.",
+    );
+    if (saved) setEditing(null);
+  };
+
+  const deactivateAccount = async (account: Account) => {
+    if (!window.confirm(`Deactivate “${account.name}”? It stays on record but cannot be used for new transactions.`)) return;
+    const scope = scopeId;
+    await runAccountAction(
+      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(account.id)}/deactivate`, { method: "POST" }),
+      "Account deactivated.",
+    );
+  };
 
   const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig) => {
     const scopePath = `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}`;
@@ -303,12 +370,16 @@ function App() {
     setSelectedRecord(null);
     setNotice("");
     setError("");
+    setEditing(null);
+    setAccountMessage("");
   };
 
   const selectedScope = scopes.find((scope) => scope.id === scopeId);
   // Render-time guard: a list is only shown for the scope it was loaded for.
   const visibleHistory = history.scopeId === scopeId ? history.items : [];
   const historyLoading = history.scopeId !== scopeId || history.loading;
+  const visibleAccounts = accounts.scopeId === scopeId ? accounts.items : [];
+  const accountsLoading = accounts.scopeId !== scopeId || accounts.loading;
 
   return (
     <div className="app-shell">
@@ -370,6 +441,43 @@ function App() {
               {busy ? <><span className="spinner" /> Importing…</> : <>Choose folder <span>→</span></>}
             </button>
             <small>Files remain on this computer.</small>
+          </div>
+        </section>
+
+        <section className="accounts-section">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · FINANCIAL ACCOUNTS</span><h2>Accounts</h2></div>
+          </div>
+          <p className="accounts-intro">Register the chequing, savings, credit-card and cash accounts this scope uses. Transactions will be posted to a registered, active account.</p>
+          <div className="account-form">
+            <label>Name<input value={newAccount.name} maxLength={80} placeholder="e.g. Main chequing" onChange={(event) => setNewAccount({ ...newAccount, name: event.target.value })} disabled={!serviceOnline || accountBusy} /></label>
+            <label>Type<select value={newAccount.account_type} onChange={(event) => setNewAccount({ ...newAccount, account_type: event.target.value as AccountType })} disabled={!serviceOnline || accountBusy}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
+            <label>Currency<select value={newAccount.currency} onChange={(event) => setNewAccount({ ...newAccount, currency: event.target.value })} disabled={!serviceOnline || accountBusy}>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+            <button className="primary-button" onClick={() => void registerAccount()} disabled={!serviceOnline || accountBusy || !selectedScope}>Register account</button>
+          </div>
+          {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
+          <div className="account-list">
+            {visibleAccounts.length === 0 ? (
+              <div className="detail-empty">{accountsLoading && serviceOnline ? "Loading accounts…" : "No accounts registered in this scope yet."}</div>
+            ) : visibleAccounts.map((account) => (
+              <div className={`account-row ${account.is_active ? "" : "inactive"}`} key={account.id}>
+                {editing?.id === account.id ? (
+                  <>
+                    <input value={editing.name} maxLength={80} aria-label="Account name" onChange={(event) => setEditing({ ...editing, name: event.target.value })} />
+                    <select value={editing.account_type} aria-label="Account type" onChange={(event) => setEditing({ ...editing, account_type: event.target.value as AccountType })}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select>
+                    <button className="subtle-button" onClick={() => void saveAccountEdit()} disabled={accountBusy}>Save</button>
+                    <button className="subtle-button" onClick={() => setEditing(null)} disabled={accountBusy}>Cancel</button>
+                  </>
+                ) : (
+                  <>
+                    <span className="account-name"><strong>{account.name}</strong><small>{account.account_type_label} · {account.currency}</small></span>
+                    <span className={`status-pill ${account.is_active ? "status-completed" : "status-rejected"}`}>{account.is_active ? "Active" : "Inactive"}</span>
+                    {account.is_active && <button className="subtle-button" onClick={() => setEditing({ id: account.id, name: account.name, account_type: account.account_type })} disabled={accountBusy}>Edit</button>}
+                    {account.is_active && <button className="subtle-button" onClick={() => void deactivateAccount(account)} disabled={accountBusy}>Deactivate</button>}
+                  </>
+                )}
+              </div>
+            ))}
           </div>
         </section>
 

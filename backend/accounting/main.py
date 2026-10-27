@@ -7,10 +7,20 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
+from typing import Literal
+
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from accounting.accounts import (
+    AccountError,
+    create_account,
+    deactivate_account,
+    get_account,
+    list_accounts,
+    update_account,
+)
 from accounting.db import connect, migrate
 from accounting.imports import (
     NOT_FOUND,
@@ -91,13 +101,49 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://tauri.localhost", "https://tauri.localhost"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
 
 class ScanRequest(BaseModel):
     selected_folder: str = Field(min_length=1, max_length=32767)
+
+
+AccountType = Literal["chequing", "savings", "credit_card", "cash", "other"]
+Currency = Literal["CAD", "USD", "EUR", "GBP", "AUD", "NZD", "JPY"]
+
+
+def _valid_name(value: str) -> str:
+    cleaned = " ".join(value.split())
+    if not 1 <= len(cleaned) <= 80 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("Enter an account name of 1 to 80 characters.")
+    return cleaned
+
+
+class AccountCreate(BaseModel):
+    # Unknown fields (scope_id, is_active, account numbers, ...) are rejected, not ignored.
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    account_type: AccountType
+    currency: Currency
+
+    _name = field_validator("name")(_valid_name)
+
+
+class AccountUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = None
+    account_type: AccountType | None = None
+    currency: Currency | None = None
+
+    _name = field_validator("name")(lambda value: value if value is None else _valid_name(value))
+
+    def changes(self) -> dict:
+        changes = self.model_dump(exclude_none=True)
+        if not changes:
+            raise ValueError("Nothing to change.")
+        return changes
 
 
 def _http_error(exc: ImportErrorDetail, status_code: int) -> HTTPException:
@@ -209,6 +255,55 @@ def process_import(scope_id: str, batch_id: str) -> dict:
             return process_scoped_batch(connection, scope_id, batch_id, evidence_directory(database_path()))
     except ImportErrorDetail as exc:
         raise _http_error(exc, 409) from exc
+
+
+@app.get("/scopes/{scope_id}/accounts")
+def get_accounts(scope_id: str) -> list[dict]:
+    try:
+        with _connection() as connection:
+            return list_accounts(connection, scope_id)
+    except AccountError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/accounts/{account_id}")
+def get_one_account(scope_id: str, account_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return get_account(connection, scope_id, account_id)
+    except AccountError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.post("/scopes/{scope_id}/accounts", status_code=201)
+def register_account(scope_id: str, request: AccountCreate) -> dict:
+    try:
+        with _connection() as connection:
+            return create_account(connection, scope_id, request.name, request.account_type, request.currency)
+    except AccountError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.patch("/scopes/{scope_id}/accounts/{account_id}")
+def edit_account(scope_id: str, account_id: str, request: AccountUpdate) -> dict:
+    try:
+        changes = request.changes()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        with _connection() as connection:
+            return update_account(connection, scope_id, account_id, changes)
+    except AccountError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.post("/scopes/{scope_id}/accounts/{account_id}/deactivate")
+def deactivate(scope_id: str, account_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return deactivate_account(connection, scope_id, account_id)
+    except AccountError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 @app.post("/_internal/shutdown")

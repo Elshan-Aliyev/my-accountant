@@ -76,6 +76,18 @@ h1 { font: 700 30px 'Segoe UI', sans-serif; letter-spacing: -1px; margin-top: 8p
 .notice { margin: 13px 0 0; border-radius: 5px; padding: 9px 12px; color: #447356; background: #edf7ef; font-size: 10px; }
 .notice.error { color: #9b4f3f; background: #fff0eb; }
 .history-section { margin-top: 31px; }
+.accounts-section { margin-top: 26px; background: white; border: 1px solid #e1e8e2; border-radius: 10px; padding: 20px 24px; }
+.accounts-intro { margin: 0 0 14px; color: var(--muted); font-size: 11px; }
+.account-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.account-form label { display: grid; gap: 4px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.account-form input, .account-form select, .account-row input, .account-row select { border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; font: inherit; font-size: 11px; color: var(--ink); background: white; min-width: 120px; }
+.account-form input { min-width: 220px; }
+.account-notice { margin-top: 12px; }
+.account-list { margin-top: 14px; border-top: 1px solid var(--line); }
+.account-row { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+.account-row.inactive { opacity: .6; }
+.account-name { display: grid; gap: 2px; flex: 1; }
+.account-name small { color: var(--muted); font-size: 10px; }
 .section-heading-row { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
 .section-heading-row h2 { margin-top: 5px; }
 .subtle-button { background: transparent; border: 0; color: #668071; font-size: 10px; padding: 6px 3px; }
