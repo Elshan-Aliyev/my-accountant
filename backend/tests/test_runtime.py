@@ -150,6 +150,9 @@ def test_recovery_preserves_completed_file_and_is_idempotent(tmp_path, monkeypat
     monkeypatch.setattr(importer, "_parse_document", real_parser)
     retried = process_batch(connection, batch["id"])
     assert retried["record_count"] == 2
+    retried_file = next(item for item in retried["files"] if item["relative_path"] == "b.csv")
+    assert retried_file["status"] == "parsed"
+    assert retried_file["error_code"] is None and retried_file["error_message"] is None
     assert connection.execute("SELECT COUNT(*) FROM import_records").fetchone()[0] == 2
     assert connection.execute("SELECT COUNT(*) FROM audit_events WHERE action='recovered_interrupted_import'").fetchone()[0] == 1
     assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

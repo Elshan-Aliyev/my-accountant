@@ -12,6 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 VENV_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 
 
+def native_library_dirs(base_prefix: str | Path) -> list[Path]:
+    """Conda keeps OpenSSL and libffi DLLs in Library\\bin, which PyInstaller only finds via PATH."""
+    library_bin = Path(base_prefix) / "Library" / "bin"
+    return [library_bin] if library_bin.is_dir() else []
+
+
 def main() -> None:
     if VENV_PYTHON.is_file() and Path(sys.executable).resolve() != VENV_PYTHON.resolve():
         environment = os.environ.copy()
@@ -28,8 +34,10 @@ def main() -> None:
     work = ROOT / "build" / "pyinstaller"
     output.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
+    extra_dirs = [str(path) for path in native_library_dirs(sys.base_prefix)]
+    os.environ["PATH"] = os.pathsep.join([*extra_dirs, os.environ.get("PATH", "")])
     args = [
-        "--noconfirm", "--clean", "--onefile", "--noconsole",
+        "--noconfirm", "--clean", "--onefile", "--noconsole", "--disable-windowed-traceback",
         "--name", "accounting-backend",
         "--distpath", str(output), "--workpath", str(work / "work"),
         "--specpath", str(work), "--paths", str(ROOT / "backend"),
@@ -41,6 +49,9 @@ def main() -> None:
     executable = output / "accounting-backend.exe"
     if not executable.is_file() or executable.stat().st_size < 1_000_000:
         raise SystemExit("Backend packaging did not produce a complete executable")
+    check = subprocess.run([str(executable), "--self-check"], cwd=output, timeout=120)
+    if check.returncode != 0:
+        raise SystemExit(f"Packaged backend failed its native-module self-check (exit {check.returncode})")
     print(f"Built bundled backend: {executable.name} ({executable.stat().st_size} bytes)")
 
 

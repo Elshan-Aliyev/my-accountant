@@ -59,6 +59,67 @@ def test_explicit_empty_amount_columns_require_review():
     assert "missing_amount" in row["review_reasons"]
 
 
+def test_positive_value_in_explicit_debit_column_is_a_clear_debit():
+    row = _normalize_row(
+        ["Date", "Description", "Account Number", "Debit CAD", "Credit CAD"],
+        ["2025-02-03", "Synthetic Supplies", "TEST-001", "12.34", ""],
+        "row:2",
+        "csv",
+    )
+    assert row["debit_minor"] == 1234 and row["credit_minor"] is None
+    assert row["currency"] == "CAD"
+    assert row["review_reasons"] == []
+
+
+def test_negative_value_in_explicit_debit_column_requires_review():
+    row = _normalize_row(
+        ["Date", "Description", "Account Number", "Debit CAD", "Credit CAD"],
+        ["2025-02-03", "Reversal", "TEST-001", "-12.34", ""],
+        "row:2",
+        "csv",
+    )
+    assert row["debit_minor"] == 1234
+    assert "debit_sign_conflict" in row["review_reasons"]
+
+
+def test_amount_without_any_currency_evidence_requires_review():
+    row = _normalize_row(
+        ["Date", "Description", "Account Number", "Debit", "Credit"],
+        ["2025-02-04", "Synthetic Refund", "TEST-001", "", "4.50"],
+        "row:2",
+        "csv",
+    )
+    assert row["credit_minor"] == 450
+    assert row["currency"] is None
+    assert "missing_currency" in row["review_reasons"]
+
+
+def test_split_column_csv_overlap_is_flagged_across_documents(tmp_path):
+    header = "Date,Description,Account Number,Debit CAD,Credit CAD\n"
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "statement.csv").write_text(header + "2025-02-03,Synthetic Supplies,TEST-001,12.34,\n" + ("" if name == "second" else "2025-02-04,Synthetic Refund,TEST-001,,4.50\n"), encoding="utf-8")
+    connection = database()
+    for name in ("first", "second"):
+        result = process_batch(connection, scan_folder(connection, str(tmp_path / name), "default-business")["id"])
+    assert result["overlap_candidate_count"] == 1
+
+
+def test_file_whose_only_issue_is_an_overlap_stays_in_review(tmp_path):
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "statement.csv").write_text(
+            "Date,Description,Account Number,Amount CAD\n2025-01-03,Coffee,1234,-12.34\n" + ("2025-01-04,Tea,1234,-3.00\n" if name == "first" else ""),
+            encoding="utf-8",
+        )
+    connection = database()
+    for name in ("first", "second"):
+        result = process_batch(connection, scan_folder(connection, str(tmp_path / name), "default-personal")["id"])
+    assert result["overlap_candidate_count"] == 1
+    assert result["files"][0]["status"] == "review"
+    assert result["status"] == "partial"
+
+
 def test_csv_supports_bom_semicolon_tabs_and_multiline_quoted_text():
     from accounting.imports import _parse_csv
 
@@ -131,10 +192,24 @@ def test_pdf_text_rows_are_extracted_without_guessing_multiple_columns():
     rows = _pdf_rows("2025-03-04 Grocery Store 12.34\n2025-03-05 Vendor 5.00 42.00", 2, "pdf_text")
     assert len(rows) == 2
     assert rows[0]["transaction_date"] == "2025-03-04"
-    assert rows[0]["debit_minor"] is None
-    assert rows[0]["credit_minor"] == 1234
     assert rows[1]["debit_minor"] is None
     assert "multiple_amounts_without_headers" in rows[1]["review_reasons"]
+
+
+def test_unsigned_pdf_amount_keeps_magnitude_without_guessing_direction():
+    import json
+
+    row = _pdf_rows("2025-03-04 Grocery Store 12.34", 1, "pdf_text")[0]
+    assert row["debit_minor"] is None and row["credit_minor"] is None
+    assert {"ambiguous_direction", "missing_currency"} <= set(row["review_reasons"])
+    assert json.loads(row["record_json"])["unsigned_amount_minor"] == 1234
+
+
+def test_explicitly_negative_pdf_amount_is_a_debit():
+    row = _pdf_rows("2025-03-04 Grocery Store -12.34 CAD", 1, "pdf_text")[0]
+    assert row["debit_minor"] == 1234 and row["credit_minor"] is None
+    assert row["currency"] == "CAD"
+    assert "ambiguous_direction" not in row["review_reasons"]
 
 
 def test_real_pdf_text_extraction_preserves_page_and_amount():
@@ -165,8 +240,8 @@ def test_real_pdf_text_extraction_preserves_page_and_amount():
     assert rows[0]["source_locator"] == "page:1:line:1"
     assert rows[0]["transaction_date"] == "2025-01-02"
     assert rows[0]["description"] == "Sample Store purchase"
-    assert rows[0]["credit_minor"] == 1234
-    assert rows[0]["review_reasons"] == []
+    assert rows[0]["debit_minor"] is None and rows[0]["credit_minor"] is None
+    assert "ambiguous_direction" in rows[0]["review_reasons"]
 
 
 def test_scanned_pdf_without_tesseract_remains_in_review(monkeypatch):

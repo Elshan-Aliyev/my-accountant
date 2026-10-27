@@ -31,6 +31,12 @@ _DATE_RE = re.compile(
 )
 _MONEY_RE = re.compile(r"(?<![\w.])\(?-?\s*\$?\s*\d[\d,]*(?:\.\d{1,4})\)?(?!\w)")
 _CURRENCY_HEADER_RE = re.compile(r"^(CAD|USD|EUR|GBP|AUD|NZD|JPY)\s*\$?$", re.I)
+_CURRENCY_TOKEN_RE = re.compile(r"\b(CAD|USD|EUR|GBP|AUD|NZD|JPY)\b", re.I)
+
+
+def _currency_token(text: Any) -> str | None:
+    match = _CURRENCY_TOKEN_RE.search(str(text or ""))
+    return match.group(1).upper() if match else None
 
 
 class ImportErrorDetail(ValueError):
@@ -161,18 +167,22 @@ def _normalize_row(headers: list[Any], values: list[Any], locator: str, method: 
     currency: str | None = None
     explicit_debit, explicit_credit = fields["debit"], fields["credit"]
     if explicit_debit is not None or explicit_credit is not None:
+        # Explicit columns carry direction, so values are expected as positive magnitudes.
         if explicit_debit is not None:
             signed_debit, signed_credit, currency, amount_reasons = _money_value(_cell(values, explicit_debit))
             debit_minor = signed_debit if signed_debit is not None else signed_credit
-            if signed_credit is not None:
+            if signed_debit is not None:
                 amount_reasons.append("debit_sign_conflict")
+            if debit_minor is not None:
+                currency = currency or _currency_token(_cell(headers, explicit_debit))
             reasons.extend(amount_reasons)
         if explicit_credit is not None:
             signed_debit, signed_credit, credit_currency, amount_reasons = _money_value(_cell(values, explicit_credit))
             credit_minor = signed_credit if signed_credit is not None else signed_debit
             if signed_debit is not None:
                 amount_reasons.append("credit_sign_conflict")
-            currency = currency or credit_currency
+            if credit_minor is not None:
+                currency = currency or credit_currency or _currency_token(_cell(headers, explicit_credit))
             reasons.extend(amount_reasons)
     else:
         populated = [(idx, code, _cell(values, idx)) for idx, code in fields["amounts"] if str(_cell(values, idx) or "").strip()]
@@ -191,6 +201,8 @@ def _normalize_row(headers: list[Any], values: list[Any], locator: str, method: 
         reasons.append("missing_date_column")
     if fields["debit"] is None and fields["credit"] is None and not fields["amounts"]:
         reasons.append("missing_amount_column")
+    if (debit_minor is not None or credit_minor is not None) and currency is None:
+        reasons.append("missing_currency")
     raw_values = {str(header or f"column_{index + 1}"): value for index, (header, value) in enumerate(zip(headers, values))}
     for index, value in enumerate(values[len(headers):], start=1):
         raw_values[f"extra_column_{index}"] = value
@@ -336,10 +348,18 @@ def _pdf_rows(text: str, page_number: int, method: str) -> list[dict[str, Any]]:
         reasons.extend(date_reasons)
         debit_minor: int | None = None
         credit_minor: int | None = None
-        currency: str | None = None
+        currency = _currency_token(line)
+        details: dict[str, Any] = {"line": line}
         if len(money_matches) == 1:
-            debit_minor, credit_minor, currency, amount_reasons = _money_value(money_matches[0].group(0))
+            debit_minor, credit_minor, _, amount_reasons = _money_value(money_matches[0].group(0))
             reasons.extend(amount_reasons)
+            # A bare positive amount in statement text does not say whether money went in or out.
+            if credit_minor is not None and debit_minor is None:
+                details["unsigned_amount_minor"] = credit_minor
+                credit_minor = None
+                reasons.append("ambiguous_direction")
+            if (debit_minor is not None or "unsigned_amount_minor" in details) and currency is None:
+                reasons.append("missing_currency")
             description = (line[:date_match.start()] + " " + line[date_match.end():money_matches[0].start()]).strip(" -|\t")
         else:
             reasons.append("multiple_amounts_without_headers")
@@ -356,7 +376,7 @@ def _pdf_rows(text: str, page_number: int, method: str) -> list[dict[str, Any]]:
             "debit_minor": debit_minor,
             "credit_minor": credit_minor,
             "currency": currency,
-            "record_json": json.dumps({"line": line}, ensure_ascii=False),
+            "record_json": json.dumps(details, ensure_ascii=False),
             "review_reasons": sorted(set(reasons)),
         })
     return result
@@ -575,6 +595,7 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
         try:
             data = _read_verified(Path(file["original_path"]), file["sha256"])
             records, page_count = _parse_document(file["detected_format"], data)
+            needs_review = not records
             for record in records:
                 fingerprint = _overlap_fingerprint(batch["scope_id"], record)
                 record_id = _id()
@@ -589,6 +610,7 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
                     ).fetchall()
                 if candidates:
                     reasons.append("overlap_candidate")
+                needs_review = needs_review or bool(reasons)
                 connection.execute(
                     "INSERT INTO import_records(id,batch_file_id,source_locator,extracted_text,extraction_method,transaction_date,payment_source,description,account_identifier,debit_minor,credit_minor,currency,overlap_fingerprint,record_json,review_reasons_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (record_id,file["id"],record["source_locator"],record["extracted_text"],record["extraction_method"],record["transaction_date"],record["payment_source"],record["description"],record["account_identifier"],record["debit_minor"],record["credit_minor"],record["currency"],fingerprint,record["record_json"],json.dumps(sorted(set(reasons)))),
@@ -598,8 +620,8 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
                         "INSERT OR IGNORE INTO import_record_overlap_candidates(id,record_id,candidate_record_id) VALUES (?,?,?)",
                         (_id(), record_id, candidate["id"]),
                     )
-            file_status = "review" if not records or any(record["review_reasons"] for record in records) else "parsed"
-            connection.execute("UPDATE import_batch_files SET status=?,record_count=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (file_status,len(records),file["id"]))
+            file_status = "review" if needs_review else "parsed"
+            connection.execute("UPDATE import_batch_files SET status=?,record_count=?,error_code=NULL,error_message=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (file_status,len(records),file["id"]))
             if page_count is not None:
                 connection.execute("UPDATE source_documents SET page_count=? WHERE id=?", (page_count,file["document_id"]))
             connection.execute("RELEASE SAVEPOINT process_import_file")
