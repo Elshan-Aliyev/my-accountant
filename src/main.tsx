@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import "./styles.css";
 
 type Scope = { id: string; name: string; scope_type: "personal" | "business" };
@@ -97,7 +98,7 @@ async function request<T>(config: BackendConfig, path: string, init?: RequestIni
 function App() {
   const [scopes, setScopes] = useState<Scope[]>([]);
   const [scopeId, setScopeId] = useState("");
-  const [history, setHistory] = useState<ImportBatch[]>([]);
+  const [history, setHistory] = useState<HistoryView<ImportBatch>>({ scopeId: "", items: [], loading: false });
   const [activeBatch, setActiveBatch] = useState<ImportBatch | null>(null);
   const [serviceOnline, setServiceOnline] = useState(false);
   const [backendConfig, setBackendConfig] = useState<BackendConfig>({ online: false, base_url: null, token: null, error: "Waiting for the local service." });
@@ -110,6 +111,16 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const configRef = useRef(backendConfig);
+  configRef.current = backendConfig;
+  const historyLoader = useRef<HistoryLoader | null>(null);
+  if (!historyLoader.current) {
+    // Responses for a scope that is no longer selected, or from a superseded request, are dropped.
+    historyLoader.current = createHistoryLoader<ImportBatch>(
+      (scope, signal) => request<ImportBatch[]>(configRef.current, `/scopes/${encodeURIComponent(scope)}/imports`, { signal }),
+      setHistory,
+    );
+  }
 
   const refresh = useCallback(async () => {
     if (!isTauri()) {
@@ -120,28 +131,29 @@ function App() {
     }
     try {
       const config = await invoke<BackendConfig>("backend_config");
+      configRef.current = config;
       setBackendConfig(config);
       if (!config.online) throw new Error(config.error ?? "Local accounting service is unavailable.");
       const scopeRows = await request<Scope[]>(config, "/scopes");
-      const activeScope = scopeId || scopeRows[0]?.id || "";
-      const batches = activeScope
-        ? await request<ImportBatch[]>(config, `/scopes/${encodeURIComponent(activeScope)}/imports`)
-        : [];
       setScopes(scopeRows);
-      setScopeId((current) => current || activeScope);
-      setHistory(batches);
+      setScopeId((current) => current || scopeRows[0]?.id || "");
       setServiceOnline(true);
+      await historyLoader.current?.load();
     } catch (reason) {
       setServiceOnline(false);
       if (reason instanceof Error) setBackendConfig((current) => ({ ...current, online: false, error: reason.message }));
     }
-  }, [scopeId]);
+  }, []);
 
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5000);
     return () => window.clearInterval(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    if (scopeId) void historyLoader.current?.switchScope(scopeId);
+  }, [scopeId]);
 
   const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig) => {
     const scopePath = `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}`;
@@ -282,9 +294,8 @@ function App() {
   };
 
   const changeScope = (nextScope: string) => {
-    // Nothing from the previous scope stays on screen; history reloads for the new scope.
+    // Nothing from the previous scope stays on screen; the history loader reloads for the new scope.
     setScopeId(nextScope);
-    setHistory([]);
     setActiveBatch(null);
     setDocuments([]);
     setRecordPage(null);
@@ -295,6 +306,9 @@ function App() {
   };
 
   const selectedScope = scopes.find((scope) => scope.id === scopeId);
+  // Render-time guard: a list is only shown for the scope it was loaded for.
+  const visibleHistory = history.scopeId === scopeId ? history.items : [];
+  const historyLoading = history.scopeId !== scopeId || history.loading;
 
   return (
     <div className="app-shell">
@@ -368,9 +382,11 @@ function App() {
           </div>
           <div className="history-layout">
             <div className="history-list">
-              {history.length === 0 ? (
+              {visibleHistory.length === 0 && historyLoading && serviceOnline ? (
+                <div className="empty-state"><div className="empty-icon">▤</div><strong>Loading imports…</strong><span>Reading this scope's import history.</span></div>
+              ) : visibleHistory.length === 0 ? (
                 <div className="empty-state"><div className="empty-icon">▤</div><strong>No imports yet</strong><span>Choose a statement folder to start a local import.</span></div>
-              ) : history.map((batch) => (
+              ) : visibleHistory.map((batch) => (
                 <button className={`history-card ${activeBatch?.id === batch.id ? "selected" : ""}`} key={batch.id} onClick={() => void openBatch(batch.id)}>
                   <span className="history-symbol">▤</span>
                   <span className="history-main"><strong>{folderName(batch.selected_folder)}</strong><small>{batch.scope_name ?? scopes.find((scope) => scope.id === batch.scope_id)?.name ?? "Accounting scope"} · {new Date(batch.created_at).toLocaleString()}</small></span>

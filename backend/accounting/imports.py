@@ -643,6 +643,36 @@ def _parse_document(file_format: str, data: bytes) -> tuple[list[dict[str, Any]]
     raise ImportErrorDetail("unsupported_format")
 
 
+# Failure codes by processing stage. Messages are fixed text; exception details are never stored or returned.
+_FILE_FAILURES = {
+    "parse": ("parse_failed", "The file could not be parsed safely."),
+    "state": ("state_write_failed", "The staged rows could not be saved; retry is available."),
+    "audit": ("audit_write_failed", "The import could not be recorded in the audit log; retry is available."),
+}
+
+
+def _record_file_failure(connection: sqlite3.Connection, file_id: str, file_audit: dict[str, Any], code: str, message: str) -> None:
+    """Discard the file's staging and commit its failed status together with the failure event.
+
+    If that cannot be recorded either, nothing is committed: the file stays 'processing' and the
+    interrupted-import recovery makes it retryable after restart.
+    """
+    connection.execute("ROLLBACK TO SAVEPOINT process_import_file")
+    connection.execute("RELEASE SAVEPOINT process_import_file")
+    try:
+        connection.execute(
+            "UPDATE import_batch_files SET status='failed',record_count=0,error_code=?,error_message=?,"
+            "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+            (code, message, file_id),
+        )
+        _audit(connection, "import_file_processed", "import_batch_file", file_id,
+               file_audit | {"outcome": "failed", "record_count": 0, "review_reason_codes": [], "reason_code": code})
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, Any]:
     batch = connection.execute("SELECT id,status,scope_id FROM import_batches WHERE id=?", (batch_id,)).fetchone()
     if batch is None:
@@ -669,10 +699,12 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
         connection.execute("UPDATE import_batch_files SET status='processing',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (file["id"],))
         connection.commit()
         connection.execute("SAVEPOINT process_import_file")
+        stage = "parse"  # how far this file got, so a failure is labelled by where it happened
         try:
             file_reasons: set[str] = set()
             data = _read_verified(Path(file["original_path"]), file["sha256"])
             records, page_count = _parse_document(file["detected_format"], data)
+            stage = "state"
             # Existence-only check: nothing about the other scope's import is read or returned.
             cross_scope = connection.execute(
                 "SELECT EXISTS (SELECT 1 FROM source_documents WHERE sha256 = ? AND scope_id <> ?)",
@@ -715,23 +747,17 @@ def process_batch(connection: sqlite3.Connection, batch_id: str) -> dict[str, An
             if error_code:
                 outcome["reason_code"] = error_code
             # Same savepoint as the staged rows: the event exists only if the staging commits.
+            stage = "audit"
             _audit(connection, "import_file_processed", "import_batch_file", file["id"], file_audit | outcome)
+            stage = "state"
             connection.execute("RELEASE SAVEPOINT process_import_file")
             connection.commit()
-        except ImportErrorDetail as exc:
-            connection.execute("ROLLBACK TO SAVEPOINT process_import_file")
-            connection.execute("RELEASE SAVEPOINT process_import_file")
-            connection.execute("UPDATE import_batch_files SET status='failed',record_count=0,error_code=?,error_message='Source file changed or could not be verified.' WHERE id=?", (str(exc),file["id"]))
-            _audit(connection, "import_file_processed", "import_batch_file", file["id"],
-                   file_audit | {"outcome": "failed", "record_count": 0, "review_reason_codes": [], "reason_code": str(exc)})
-            connection.commit()
-        except Exception:
-            connection.execute("ROLLBACK TO SAVEPOINT process_import_file")
-            connection.execute("RELEASE SAVEPOINT process_import_file")
-            connection.execute("UPDATE import_batch_files SET status='failed',record_count=0,error_code='parse_failed',error_message='The file could not be parsed safely.' WHERE id=?", (file["id"],))
-            _audit(connection, "import_file_processed", "import_batch_file", file["id"],
-                   file_audit | {"outcome": "failed", "record_count": 0, "review_reason_codes": [], "reason_code": "parse_failed"})
-            connection.commit()
+        except Exception as exc:
+            if isinstance(exc, ImportErrorDetail) and stage == "parse":
+                code, message = str(exc), "Source file changed or could not be verified."
+            else:
+                code, message = _FILE_FAILURES[stage]
+            _record_file_failure(connection, file["id"], file_audit, code, message)
     states = [row[0] for row in connection.execute("SELECT status FROM import_batch_files WHERE batch_id=?", (batch_id,))]
     has_issues = any(state in {"review", "rejected", "failed"} for state in states)
     final_status = "partial" if has_issues else "completed"

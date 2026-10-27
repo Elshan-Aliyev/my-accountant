@@ -95,6 +95,36 @@ Payloads contain IDs (own scope only), counts and machine codes. They never cont
 - `compileall` clean, `npm run build` OK, `cargo test` 2 passed. Increment 1 tests: 18/18.
 - Live database, verified backup, installed app, MSI, repo build exe and `Example` files are unchanged.
 
-**Known limitations**
-- If a history refresh started under the old scope finishes after a scope switch, the UI can briefly show the old scope's list. Opening an entry fails with the generic 404 because the server enforces scope, so no data crosses scopes. Cover with the Increment 8 frontend tests.
-- The migration-3 repair event (`repaired_cross_scope_skip`) predates this convention and carries no `scope_id`. The batch-file ID it references is scope-owned.
+**Known limitations at review** (both addressed by the hardening below)
+- A history refresh started under the old scope could finish after a scope switch and briefly show the old scope's list (no cross-scope data access; the server returns 404).
+- The migration-3 repair event carried no `scope_id`.
+
+### Increment 2 hardening — audit failure labels and scope-switch race (2026-10-27, awaiting review)
+
+**Audit failure classification** (`process_batch`, `_record_file_failure` in `backend/accounting/imports.py`)
+
+| Failure point | Before | After |
+| --- | --- | --- |
+| Reading or parsing the file | `parse_failed` | `parse_failed` (unchanged); source verification still uses its own code (`source_changed`) |
+| Saving staged rows or file status | `parse_failed` (mislabelled) | `state_write_failed` |
+| Writing the success audit event | `parse_failed` (mislabelled) | `audit_write_failed` ("The import could not be recorded in the audit log; retry is available.") |
+| Recording the failure itself (status + failure event) | failed status could commit without its event | nothing commits; the file stays `processing` and interrupted-import recovery makes it retryable |
+
+In every case the file's staged rows roll back with its savepoint, so no success state can exist without its success event. Messages are fixed text; exception details are never stored, logged or returned. The interim test that injected an `import_records` write failure and expected `parse_failed` was corrected to expect `state_write_failed`.
+
+**Migration-3 repair event:** now includes `scope_id`. It is taken from the repaired file's own batch, whose scope migration 3 has already validated, so it is unambiguous and reveals nothing from another scope. Migration 3 has still not run on the live database, so no stored event is affected.
+
+**Scope-switch race** (`src/historyLoader.ts`, `src/main.tsx`)
+- `createHistoryLoader` applies a history response only when it belongs to the newest request *and* the still-selected scope. It aborts superseded requests (best effort) and ignores errors from stale requests.
+- Switching scope shows an empty "Loading imports…" list for the new scope immediately. A render-time guard also hides any list whose scope differs from the selected one. `refresh` no longer depends on the scope, so a switch does not start a competing request.
+- The backend is unchanged and still enforces scope on every route.
+
+**Evidence**
+- pytest: 77 passed (74 − 1 corrected + 4 new), 1 warning (Starlette `httpx` deprecation, unchanged). Audit + scope API 21/21; Increment 1 18/18; recovery/duplicate/retry 28/28.
+- Frontend: `npm run test:frontend` (Node's built-in runner, no new dependencies), 5/5. Covers: a stale Personal response after switching to Business, immediate clearing, an older same-scope refresh, an error after a switch, and abort/error reporting.
+- `npm run build` (includes `tsc -b`) OK, `compileall` clean, `cargo test` 2 passed.
+- Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged.
+
+**Remaining limitations**
+- The frontend tests cover the loader logic, not React rendering. Component-level tests (account selection, review/edit, posting flows) remain in Increment 8 with Vitest.
+- If a file's failure itself cannot be recorded, `process_batch` raises (HTTP 500 with no details) and the batch stays `processing` until the next app start runs recovery.

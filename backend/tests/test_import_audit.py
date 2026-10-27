@@ -78,17 +78,87 @@ def test_processing_records_file_and_batch_outcomes(tmp_path):
                                         "files_processed": 2, "record_count": 3}
 
 
-def test_failed_parse_records_failure_and_never_success(tmp_path):
+def test_genuine_parse_failure_is_labelled_parse_failed(tmp_path, monkeypatch):
+    import accounting.imports as importer
+
     connection = database()
     batch = scan_folder(connection, str(folder_with(tmp_path, "f", {"statement.csv": STATEMENT})), PERSONAL)
-    connection.execute("CREATE TRIGGER injected BEFORE INSERT ON import_records BEGIN SELECT RAISE(ABORT,'injected'); END")
-    connection.commit()
-    process_batch(connection, batch["id"])
+    monkeypatch.setattr(importer, "_parse_document", lambda fmt, data: (_ for _ in ()).throw(ValueError("C:/secret/path detail")))
+    result = process_batch(connection, batch["id"])
     file_events = events(connection, "import_file_processed")
     assert [e["after"]["outcome"] for e in file_events] == ["failed"]
     assert file_events[0]["after"]["reason_code"] == "parse_failed"
     assert file_events[0]["after"]["record_count"] == 0
+    assert result["files"][0]["error_code"] == "parse_failed"
+    assert "secret" not in json.dumps([events(connection), result])
     assert events(connection, "import_batch_processed")[0]["after"]["outcome"] == "partial"
+
+
+def test_staging_write_failure_is_a_state_failure_not_a_parse_failure(tmp_path):
+    connection = database()
+    batch = scan_folder(connection, str(folder_with(tmp_path, "f", {"statement.csv": STATEMENT})), PERSONAL)
+    connection.execute("CREATE TRIGGER injected BEFORE INSERT ON import_records BEGIN SELECT RAISE(ABORT,'injected'); END")
+    connection.commit()
+    result = process_batch(connection, batch["id"])
+    file_events = events(connection, "import_file_processed")
+    assert [(e["after"]["outcome"], e["after"]["reason_code"]) for e in file_events] == [("failed", "state_write_failed")]
+    assert result["files"][0]["status"] == "failed" and result["files"][0]["error_code"] == "state_write_failed"
+    assert connection.execute("SELECT COUNT(*) FROM import_records").fetchone()[0] == 0
+    assert "injected" not in json.dumps([events(connection), result])
+
+
+BLOCK_SUCCESS_EVENTS = (
+    "CREATE TRIGGER block_success BEFORE INSERT ON audit_events "
+    "WHEN NEW.action='import_file_processed' AND json_extract(NEW.after_json,'$.outcome') <> 'failed' "
+    "BEGIN SELECT RAISE(ABORT,'audit store unavailable'); END"
+)
+
+
+def test_success_audit_failure_rolls_back_staging_and_is_labelled_audit_write_failed(tmp_path):
+    connection = database()
+    batch = scan_folder(connection, str(folder_with(tmp_path, "f", {"statement.csv": STATEMENT})), PERSONAL)
+    connection.execute(BLOCK_SUCCESS_EVENTS)
+    connection.commit()
+    result = process_batch(connection, batch["id"])
+    file = result["files"][0]
+    assert (file["status"], file["error_code"]) == ("failed", "audit_write_failed")
+    assert file["error_message"] == "The import could not be recorded in the audit log; retry is available."
+    assert connection.execute("SELECT COUNT(*) FROM import_records").fetchone()[0] == 0  # no success state survives
+    outcomes = [(e["after"]["outcome"], e["after"].get("reason_code")) for e in events(connection, "import_file_processed")]
+    assert outcomes == [("failed", "audit_write_failed")]
+    assert "audit store unavailable" not in json.dumps([events(connection), result])
+
+    connection.execute("DROP TRIGGER block_success")
+    connection.commit()
+    retried = process_batch(connection, batch["id"])
+    assert retried["files"][0]["status"] == "parsed" and retried["files"][0]["error_code"] is None
+    outcomes = [(e["after"]["attempt"], e["after"]["outcome"]) for e in events(connection, "import_file_processed")]
+    assert outcomes == [("initial", "failed"), ("retry", "parsed")]
+    assert connection.execute("SELECT COUNT(*) FROM import_records").fetchone()[0] == 2
+
+
+def test_unrecordable_failure_leaves_file_processing_for_recovery(tmp_path):
+    connection = database(tmp_path)
+    batch = scan_folder(connection, str(folder_with(tmp_path, "f", {"statement.csv": STATEMENT})), PERSONAL)
+    connection.execute("CREATE TRIGGER block_all BEFORE INSERT ON audit_events WHEN NEW.action='import_file_processed' "
+                       "BEGIN SELECT RAISE(ABORT,'audit store unavailable'); END")
+    connection.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        process_batch(connection, batch["id"])
+    # Neither a success nor a failure could be recorded, so no outcome was committed for the file.
+    assert connection.execute("SELECT status FROM import_batch_files WHERE batch_id=?", (batch["id"],)).fetchone()[0] == "processing"
+    assert connection.execute("SELECT COUNT(*) FROM import_records").fetchone()[0] == 0
+    assert events(connection, "import_file_processed") == []
+    connection.execute("DROP TRIGGER block_all")
+    connection.commit()
+    connection.close()
+
+    connection = database(tmp_path)
+    assert recover_interrupted_batches(connection)["recovered_file_count"] == 1
+    retried = process_batch(connection, batch["id"])
+    assert retried["files"][0]["status"] == "parsed"
+    assert [(e["after"]["attempt"], e["after"]["outcome"]) for e in events(connection, "import_file_processed")] == [("retry", "parsed")]
+    connection.close()
 
 
 def test_retries_are_labelled_and_no_op_requests_write_nothing(tmp_path):

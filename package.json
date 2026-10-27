@@ -9,6 +9,7 @@
     "build": "tsc -b && vite build",
     "build:backend": "python tools/build_backend.py",
     "build:desktop": "npm run build && npm run build:backend",
+    "test:frontend": "node --test \"tests/frontend/**/*.test.ts\"",
     "tauri": "tauri"
   },
   "dependencies": {

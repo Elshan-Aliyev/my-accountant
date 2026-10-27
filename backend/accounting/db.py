@@ -334,13 +334,14 @@ def repair_cross_scope_skips(connection: sqlite3.Connection) -> int:
     same document stay duplicates of it, so a retry stages the statement once per scope. Idempotent.
     """
     skipped = connection.execute(
-        "SELECT f.id, f.batch_id, f.document_id FROM import_batch_files f WHERE f.status = 'duplicate' "
+        "SELECT f.id, f.batch_id, f.document_id, b.scope_id FROM import_batch_files f "
+        "JOIN import_batches b ON b.id = f.batch_id WHERE f.status = 'duplicate' "
         "AND f.document_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM import_batch_files g "
         "WHERE g.document_id = f.document_id AND g.status <> 'duplicate') "
         "ORDER BY f.discovered_at, f.rowid"
     ).fetchall()
     retryable: dict[str, str] = {}
-    for file_id, batch_id, document_id in skipped:
+    for file_id, batch_id, document_id, scope_id in skipped:
         if document_id in retryable:
             connection.execute("UPDATE import_batch_files SET duplicate_of = ? WHERE id = ?", (retryable[document_id], file_id))
             continue
@@ -355,7 +356,8 @@ def repair_cross_scope_skips(connection: sqlite3.Connection) -> int:
             "INSERT INTO audit_events(id,actor,action,entity_type,entity_id,before_json,after_json) "
             "VALUES (?, 'system', 'repaired_cross_scope_skip', 'import_batch_file', ?, ?, ?)",
             (str(uuid.uuid4()), file_id, json.dumps({"status": "duplicate"}),
-             json.dumps({"status": "failed", "error_code": CROSS_SCOPE_ERROR})),
+             # The repaired file's own (already scope-validated) batch scope; nothing from another scope.
+             json.dumps({"status": "failed", "error_code": CROSS_SCOPE_ERROR, "scope_id": scope_id})),
         )
     return len(retryable)
 

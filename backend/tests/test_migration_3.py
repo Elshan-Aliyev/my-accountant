@@ -148,7 +148,10 @@ def test_populated_v2_database_is_backed_up_verified_and_migrated(tmp_path):
 
     batches = dict(connection.execute("SELECT id, status FROM import_batches").fetchall())
     assert batches == {"p1": "completed", "b1": "partial", "b2": "completed", "p2": "completed", "b3": "completed"}
-    assert connection.execute("SELECT COUNT(*) FROM audit_events WHERE action='repaired_cross_scope_skip' AND entity_id='bf1'").fetchone()[0] == 1
+    repair_events = connection.execute("SELECT after_json FROM audit_events WHERE action='repaired_cross_scope_skip'").fetchall()
+    assert len(repair_events) == 1
+    assert json.loads(repair_events[0][0]) == {"status": "failed", "error_code": "cross_scope_duplicate", "scope_id": BUSINESS}
+    assert connection.execute("SELECT entity_id FROM audit_events WHERE action='repaired_cross_scope_skip'").fetchone()[0] == "bf1"
     assert connection.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 0
 
     retried = process_batch(connection, "b1")
