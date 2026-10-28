@@ -9,6 +9,7 @@ import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summa
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, validateCategoryName, type Category, type VendorRule } from "./categories";
+import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
 import "./styles.css";
@@ -163,6 +164,18 @@ function App() {
   const [categoryMessage, setCategoryMessage] = useState("");
   const [categoryBusy, setCategoryBusy] = useState(false);
   const [rememberCategory, setRememberCategory] = useState(false);
+  const [taxCategories, setTaxCategories] = useState<HistoryView<TaxCategory>>({ scopeId: "", items: [], loading: false });
+  const [newTax, setNewTax] = useState<{ name: string; treatment: TaxTreatment; rate: string }>({ name: "", treatment: "included", rate: "" });
+  const [editingTax, setEditingTax] = useState<{ id: string; name: string } | null>(null);
+  const [taxMessage, setTaxMessage] = useState("");
+  const [taxBusy, setTaxBusy] = useState(false);
+  const taxLoader = useRef<HistoryLoader | null>(null);
+  if (!taxLoader.current) {
+    taxLoader.current = createHistoryLoader<TaxCategory>(
+      (scope, signal) => request<TaxCategory[]>(configRef.current, `/scopes/${encodeURIComponent(scope)}/tax-categories`, { signal }),
+      setTaxCategories,
+    );
+  }
   const categoriesLoader = useRef<HistoryLoader | null>(null);
   if (!categoriesLoader.current) {
     categoriesLoader.current = createHistoryLoader<Category>(
@@ -202,7 +215,7 @@ function App() {
       setScopes(scopeRows);
       setScopeId((current) => current || scopeRows[0]?.id || "");
       setServiceOnline(true);
-      await Promise.all([historyLoader.current?.load(), accountsLoader.current?.load(), categoriesLoader.current?.load(), rulesLoader.current?.load()]);
+      await Promise.all([historyLoader.current?.load(), accountsLoader.current?.load(), categoriesLoader.current?.load(), rulesLoader.current?.load(), taxLoader.current?.load()]);
     } catch (reason) {
       setServiceOnline(false);
       if (reason instanceof Error) setBackendConfig((current) => ({ ...current, online: false, error: reason.message }));
@@ -221,6 +234,7 @@ function App() {
       void accountsLoader.current?.switchScope(scopeId);
       void categoriesLoader.current?.switchScope(scopeId);
       void rulesLoader.current?.switchScope(scopeId);
+      void taxLoader.current?.switchScope(scopeId);
       void registerLoader.current?.switchScope(scopeId);
     }
   }, [scopeId]);
@@ -341,6 +355,61 @@ function App() {
     } finally {
       setCategoryBusy(false);
     }
+  };
+
+  const runTaxAction = async (action: () => Promise<TaxCategory>, done: string) => {
+    setTaxBusy(true);
+    setTaxMessage("");
+    try {
+      const changed = await action();
+      setTaxCategories((current) => applyTaxCategoryChange(current, changed));
+      setTaxMessage(done);
+      return true;
+    } catch (reason) {
+      setTaxMessage(reason instanceof Error ? reason.message : "The tax category could not be saved.");
+      return false;
+    } finally {
+      setTaxBusy(false);
+    }
+  };
+
+  const addTaxCategory = async () => {
+    const invalid = validateCategoryName(newTax.name);
+    if (invalid) return setTaxMessage(invalid.replace("category", "tax category"));
+    let body;
+    try {
+      body = taxCategoryBody(newTax.name, newTax.treatment, newTax.rate);
+    } catch (reason) {
+      return setTaxMessage(reason instanceof Error ? reason.message : "Check the rate.");
+    }
+    const scope = scopeId;
+    const saved = await runTaxAction(
+      () => request<TaxCategory>(backendConfig, `/scopes/${encodeURIComponent(scope)}/tax-categories`, { method: "POST", body: JSON.stringify(body) }),
+      "Tax category added.",
+    );
+    if (saved) setNewTax({ ...newTax, name: "", rate: "" });
+  };
+
+  const saveTaxName = async () => {
+    if (!editingTax) return;
+    const invalid = validateCategoryName(editingTax.name);
+    if (invalid) return setTaxMessage(invalid.replace("category", "tax category"));
+    const { id, name } = editingTax;
+    const scope = scopeId;
+    const saved = await runTaxAction(
+      () => request<TaxCategory>(backendConfig, `/scopes/${encodeURIComponent(scope)}/tax-categories/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+      "Tax category renamed.",
+    );
+    if (saved) setEditingTax(null);
+  };
+
+  const retireTaxCategory = async (item: TaxCategory) => {
+    if (!(await ask(`Deactivate the tax category “${item.name}”? Posted transactions keep it; it can no longer be chosen.`))) return;
+    const scope = scopeId;
+    await runTaxAction(
+      () => request<TaxCategory>(backendConfig, `/scopes/${encodeURIComponent(scope)}/tax-categories/${encodeURIComponent(item.id)}/deactivate`, { method: "POST" }),
+      "Tax category deactivated.",
+    );
   };
 
   const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig, withReadiness = false) => {
@@ -619,6 +688,8 @@ function App() {
     setAccountMessage("");
     setEditingCategory(null);
     setCategoryMessage("");
+    setEditingTax(null);
+    setTaxMessage("");
     setRememberCategory(false);
     setReviewForm(null);
     setReviewMessage("");
@@ -637,6 +708,8 @@ function App() {
   const visibleCategories = categories.scopeId === scopeId ? categories.items : [];
   const categoriesLoading = categories.scopeId !== scopeId || categories.loading;
   const visibleRules = vendorRules.scopeId === scopeId ? vendorRules.items : [];
+  const visibleTaxCategories = taxCategories.scopeId === scopeId ? taxCategories.items : [];
+  const taxLoading = taxCategories.scopeId !== scopeId || taxCategories.loading;
   // Render-time guard: register rows are only shown for the scope they were loaded for.
   const visibleRegister = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "" };
   const registerMessage = serviceOnline ? registerStatus(visibleRegister) : "Connect to the local service to see transactions.";
@@ -806,6 +879,42 @@ function App() {
           </div>
         </section>
 
+        <section className="accounts-section categories-section">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · TAX CATEGORIES</span><h2>Tax categories</h2></div>
+          </div>
+          <p className="accounts-intro">Choose a tax category while reviewing a row to calculate its HST. "HST included" splits the statement amount at the rate you enter here (no rate is assumed). Zero-rated and exempt mean no HST. Rows without a tax category stay undetermined; nothing is calculated for them.</p>
+          <div className="account-form">
+            <label>Name<input value={newTax.name} maxLength={80} placeholder="e.g. HST 13% (Ontario)" onChange={(event) => setNewTax({ ...newTax, name: event.target.value })} disabled={!serviceOnline || taxBusy} /></label>
+            <label>Treatment<select value={newTax.treatment} onChange={(event) => setNewTax({ ...newTax, treatment: event.target.value as TaxTreatment })} disabled={!serviceOnline || taxBusy}>{TAX_TREATMENTS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+            <label>Rate %<input value={newTax.treatment === "included" ? newTax.rate : ""} inputMode="decimal" placeholder={newTax.treatment === "included" ? "e.g. 13" : "No rate"} onChange={(event) => setNewTax({ ...newTax, rate: event.target.value })} disabled={!serviceOnline || taxBusy || newTax.treatment !== "included"} /></label>
+            <button className="primary-button" onClick={() => void addTaxCategory()} disabled={!serviceOnline || taxBusy || !selectedScope}>Add tax category</button>
+          </div>
+          {taxMessage && <div className="notice account-notice">{taxMessage}</div>}
+          <div className="account-list">
+            {visibleTaxCategories.length === 0 ? (
+              <div className="detail-empty">{taxLoading && serviceOnline ? "Loading tax categories…" : "No tax categories in this scope yet."}</div>
+            ) : visibleTaxCategories.map((item) => (
+              <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
+                {editingTax?.id === item.id ? (
+                  <>
+                    <input value={editingTax.name} maxLength={80} aria-label="Tax category name" onChange={(event) => setEditingTax({ ...editingTax, name: event.target.value })} />
+                    <button className="subtle-button" onClick={() => void saveTaxName()} disabled={taxBusy}>Save</button>
+                    <button className="subtle-button" onClick={() => setEditingTax(null)} disabled={taxBusy}>Cancel</button>
+                  </>
+                ) : (
+                  <>
+                    <span className="account-name"><strong>{item.name}</strong><small>{item.label}</small></span>
+                    <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
+                    {item.is_active && <button className="subtle-button" onClick={() => setEditingTax({ id: item.id, name: item.name })} disabled={taxBusy}>Rename</button>}
+                    {item.is_active && <button className="subtle-button" onClick={() => void retireTaxCategory(item)} disabled={taxBusy}>Deactivate</button>}
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+
         {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
 
         <section className="history-section">
@@ -888,7 +997,7 @@ function App() {
                         const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.currency ?? "currency unknown"}`;
                         return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
                           <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
-                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)}</small></span>
+                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)} · {taxSummary(record.tax)}</small></span>
                           <span className="record-amount">{amount}</span>
                           <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{record.needs_review ? record.review_reasons.map((reason) => reason.replace(/_/g, " ")).join(", ") : "No parser warnings"}</span>
                           <span className={`review-badge ${record.review.status === "excluded" ? "clear-review" : record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
@@ -920,12 +1029,18 @@ function App() {
                             {visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                             {reviewForm.category_id && !visibleCategories.some((item) => item.id === reviewForm.category_id && item.is_active) && <option value={reviewForm.category_id}>{selectedRecord.category.name ?? "Chosen category"} (inactive)</option>}
                           </select></label>
+                          <label>Tax<select value={reviewForm.tax_category_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, tax_category_id: event.target.value })}>
+                            <option value="">Undetermined (no HST calculated)</option>
+                            {visibleTaxCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name} — {item.label}</option>)}
+                            {reviewForm.tax_category_id && !visibleTaxCategories.some((item) => item.id === reviewForm.tax_category_id && item.is_active) && <option value={reviewForm.tax_category_id}>{selectedRecord.tax.name ?? "Chosen tax category"} (inactive)</option>}
+                          </select></label>
                           <label>Date<input value={reviewForm.transaction_date} placeholder={selectedRecord.transaction_date ?? "YYYY-MM-DD"} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, transaction_date: event.target.value })} /></label>
                           <label>Description<input value={reviewForm.description} placeholder={selectedRecord.description ?? ""} maxLength={500} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, description: event.target.value })} /></label>
                           <label>Direction<select value={reviewForm.direction} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, direction: event.target.value as ReviewForm["direction"] })}><option value="">From file{staged.direction ? ` (${staged.direction})` : ""}</option><option value="debit">Money out (debit)</option><option value="credit">Money in (credit)</option></select></label>
                           <label>Amount<input value={reviewForm.amount} placeholder="0.00" inputMode="decimal" disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, amount: event.target.value })} /></label>
                           <label>Currency<select value={reviewForm.currency} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, currency: event.target.value })}><option value="">From file{selectedRecord.currency ? ` (${selectedRecord.currency})` : ""}</option>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
                         </div>
+                        <p className="review-hint tax-explanation">{selectedRecord.tax.explanation}</p>
                         <label className="remember-category">
                           <input type="checkbox" checked={rememberCategory} disabled={locked || !reviewForm.category_id} onChange={(event) => setRememberCategory(event.target.checked)} />
                           Remember for this description (rows with exactly the same description get this category unless you choose another)

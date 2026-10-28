@@ -11,7 +11,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from accounting.accounts import (
     AccountError,
@@ -31,6 +31,13 @@ from accounting.categories import (
     rename_category,
 )
 from accounting.db import connect, migrate
+from accounting.tax import (
+    TaxCategoryError,
+    create_tax_category,
+    deactivate_tax_category,
+    list_tax_categories,
+    rename_tax_category,
+)
 from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
@@ -165,6 +172,37 @@ class CategoryRequest(BaseModel):
     _name = field_validator("name")(_valid_category_name)
 
 
+def _valid_tax_name(value: str) -> str:
+    try:
+        return _valid_name(value)
+    except ValueError:
+        raise ValueError("Enter a tax category name of 1 to 80 characters.") from None
+
+
+class TaxCategoryCreate(BaseModel):
+    """``included`` needs a rate in basis points (1300 = 13.00%); ``zero_rated`` and ``exempt`` must not have one."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    treatment: Literal["included", "zero_rated", "exempt"]
+    rate_bp: StrictInt | None = Field(default=None, ge=1, le=5000)
+
+    _name = field_validator("name")(_valid_tax_name)
+
+    @model_validator(mode="after")
+    def _rate_matches_treatment(self):
+        if (self.treatment == "included") != (self.rate_bp is not None):
+            raise ValueError("HST included needs a rate; zero-rated and exempt have none.")
+        return self
+
+
+class TaxCategoryRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # treatment and rate cannot be changed
+    name: str
+
+    _name = field_validator("name")(_valid_tax_name)
+
+
 class AccountUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = None
@@ -208,6 +246,7 @@ class ReviewUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     account_id: str | None = Field(default=None, min_length=1, max_length=100)
     category_id: str | None = Field(default=None, min_length=1, max_length=100)
+    tax_category_id: str | None = Field(default=None, min_length=1, max_length=100)
     # Also save an exact vendor rule: this description -> this category (within the row's scope).
     remember_category: StrictBool = False
     transaction_date: str | None = None
@@ -447,6 +486,46 @@ def retire_category(scope_id: str, category_id: str) -> dict:
             return deactivate_category(connection, scope_id, category_id)
     except CategoryError as exc:
         raise _category_error(exc) from exc
+
+
+def _tax_error(exc: TaxCategoryError) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@app.get("/scopes/{scope_id}/tax-categories")
+def get_tax_categories(scope_id: str) -> list[dict]:
+    try:
+        with _connection() as connection:
+            return list_tax_categories(connection, scope_id)
+    except TaxCategoryError as exc:
+        raise _tax_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/tax-categories", status_code=201)
+def add_tax_category(scope_id: str, request: TaxCategoryCreate) -> dict:
+    try:
+        with _connection() as connection:
+            return create_tax_category(connection, scope_id, request.name, request.treatment, request.rate_bp)
+    except TaxCategoryError as exc:
+        raise _tax_error(exc) from exc
+
+
+@app.patch("/scopes/{scope_id}/tax-categories/{tax_id}")
+def edit_tax_category(scope_id: str, tax_id: str, request: TaxCategoryRename) -> dict:
+    try:
+        with _connection() as connection:
+            return rename_tax_category(connection, scope_id, tax_id, request.name)
+    except TaxCategoryError as exc:
+        raise _tax_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/tax-categories/{tax_id}/deactivate")
+def retire_tax_category(scope_id: str, tax_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return deactivate_tax_category(connection, scope_id, tax_id)
+    except TaxCategoryError as exc:
+        raise _tax_error(exc) from exc
 
 
 @app.get("/scopes/{scope_id}/vendor-rules")

@@ -16,6 +16,7 @@ from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.categories import CategoryError, active_rules, match_key, require_active_category, save_rule
+from accounting.tax import TaxCategoryError, calculate, explain, require_active_tax_category
 from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 
 # Parser review reasons and what resolves them.
@@ -49,6 +50,7 @@ FINDINGS = {
     "unknown_review_reason": ("status", "This row has a review flag that cannot be resolved here. Exclude it."),
     "evidence_not_recorded": ("source", "No verified copy of the source file was recorded for this row, so it cannot be posted."),
     "category_inactive": ("category_id", "The chosen category is inactive. Choose an active category or leave the row uncategorized."),
+    "tax_category_inactive": ("tax_category_id", "The chosen tax category is inactive. Choose an active one or leave the tax undetermined."),
 }
 BATCH_FINDINGS = {
     "batch_processing": "The import is still being processed.",
@@ -78,10 +80,12 @@ _ROWS = (
     "COALESCE(v.overlap_confirmed, 0) AS overlap_confirmed, COALESCE(v.cross_scope_confirmed, 0) AS cross_scope_confirmed, "
     "COALESCE(v.status, 'pending') AS review_status, a.name AS account_name, a.is_active AS account_active, "
     "a.currency AS account_currency, a.scope_id AS account_scope, "
-    "v.category_id, cat.name AS category_name, cat.is_active AS category_active "
+    "v.category_id, cat.name AS category_name, cat.is_active AS category_active, "
+    "v.tax_category_id, tc.name AS tax_name, tc.treatment AS tax_treatment, tc.rate_bp AS tax_rate_bp, tc.is_active AS tax_active "
     "FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id JOIN import_batches b ON b.id = f.batch_id "
     "LEFT JOIN import_record_reviews v ON v.record_id = r.id LEFT JOIN bank_accounts a ON a.id = v.account_id "
     "LEFT JOIN expense_categories cat ON cat.id = v.category_id AND cat.scope_id = b.scope_id "
+    "LEFT JOIN tax_categories tc ON tc.id = v.tax_category_id AND tc.scope_id = b.scope_id "
 )
 
 
@@ -272,6 +276,8 @@ def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[di
         codes.add("evidence_not_recorded")
     if row["category_id"] and not row["category_active"]:
         codes.add("category_inactive")
+    if row["tax_category_id"] and not row["tax_active"]:
+        codes.add("tax_category_inactive")
     return [{"code": code, "field": FINDINGS[code][0], "message": FINDINGS[code][1]} for code in sorted(codes)]
 
 
@@ -285,12 +291,29 @@ def effective_category(row: sqlite3.Row, rules: dict[str, dict[str, Any]]) -> di
     return {"id": None, "name": None, "source": None, "rule_id": None}
 
 
+def effective_tax(row: sqlite3.Row) -> dict[str, Any]:
+    """The row's explicit tax choice (never a rule) and, when the inputs allow, the calculated HST with its explanation."""
+    if not row["tax_category_id"]:
+        return {"id": None, "name": None, "treatment": "undetermined", "rate_bp": None, "source": None, "calculation": None,
+                "explanation": explain(None, None, None, None)}
+    effective = _effective(row)
+    try:
+        calculation = calculate(effective["amount_minor"], effective["direction"], row["tax_treatment"], row["tax_rate_bp"])
+    except ValueError:
+        calculation = None  # e.g. a non-positive amount: reported by its own finding, never shown as zero tax
+    return {"id": row["tax_category_id"], "name": row["tax_name"], "treatment": row["tax_treatment"], "rate_bp": row["tax_rate_bp"],
+            "source": "user", "calculation": calculation,
+            "explanation": explain(effective["amount_minor"], row["tax_treatment"], row["tax_rate_bp"], calculation)}
+
+
 def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool, rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
     findings = _findings(row, has_evidence, overlapped)
     return {
         "category": effective_category(row, rules),
+        "tax": effective_tax(row),
         "review": {
             "account_id": row["account_id"], "account_name": row["account_name"], "category_id": row["category_id"],
+            "tax_category_id": row["tax_category_id"],
             "transaction_date": row["o_date"], "description": row["o_description"], "direction": row["o_direction"],
             "amount_minor": row["o_amount"], "currency": row["o_currency"],
             "overlap_confirmed": bool(row["overlap_confirmed"]), "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),
@@ -407,9 +430,15 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
             require_active_category(connection, scope_id, changes["category_id"])
         except CategoryError as exc:
             raise (ImportErrorDetail(NOT_FOUND) if exc.status == 404 else ReviewError(str(exc))) from exc
+    if changes.get("tax_category_id") is not None:
+        try:
+            require_active_tax_category(connection, scope_id, changes["tax_category_id"])
+        except TaxCategoryError as exc:
+            raise (ImportErrorDetail(NOT_FOUND) if exc.status == 404 else ReviewError(str(exc))) from exc
     remember = bool(changes.get("remember_category"))
     current = {
-        "account_id": row["account_id"], "category_id": row["category_id"], "transaction_date": row["o_date"], "description": row["o_description"],
+        "account_id": row["account_id"], "category_id": row["category_id"], "tax_category_id": row["tax_category_id"],
+        "transaction_date": row["o_date"], "description": row["o_description"],
         "direction": row["o_direction"], "amount_minor": row["o_amount"], "currency": row["o_currency"],
         "overlap_confirmed": bool(row["overlap_confirmed"]), "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),
         "excluded": row["review_status"] == "excluded",
@@ -421,14 +450,15 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
         raise ReviewError(REMEMBER_NEEDS)
     if not changed and not remember:
         return review_record(connection, scope_id, record_id)
-    values = (proposed["account_id"], proposed["category_id"], proposed["transaction_date"], proposed["description"], proposed["direction"],
+    values = (proposed["account_id"], proposed["category_id"], proposed["tax_category_id"], proposed["transaction_date"], proposed["description"], proposed["direction"],
               proposed["amount_minor"], proposed["currency"], int(proposed["overlap_confirmed"]),
               int(proposed["cross_scope_confirmed"]), "excluded" if proposed["excluded"] else "pending")
     try:
         connection.execute(
-            "INSERT INTO import_record_reviews(record_id, scope_id, account_id, category_id, transaction_date, description, direction, "
-            "amount_minor, currency, overlap_confirmed, cross_scope_confirmed, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            "INSERT INTO import_record_reviews(record_id, scope_id, account_id, category_id, tax_category_id, transaction_date, description, "
+            "direction, amount_minor, currency, overlap_confirmed, cross_scope_confirmed, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(record_id) DO UPDATE SET account_id = excluded.account_id, category_id = excluded.category_id, "
+            "tax_category_id = excluded.tax_category_id, "
             "transaction_date = excluded.transaction_date, "
             "description = excluded.description, direction = excluded.direction, amount_minor = excluded.amount_minor, "
             "currency = excluded.currency, overlap_confirmed = excluded.overlap_confirmed, "
@@ -439,7 +469,7 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
         if changed:
             _audit(connection, "staged_row_reviewed", "import_record", record_id,
                    {"scope_id": scope_id, "batch_id": row["batch_id"], "changed_fields": changed, "account_id": proposed["account_id"],
-                    "category_id": proposed["category_id"], "status": values[-1], "overlap_confirmed": proposed["overlap_confirmed"],
+                    "category_id": proposed["category_id"], "tax_category_id": proposed["tax_category_id"], "status": values[-1], "overlap_confirmed": proposed["overlap_confirmed"],
                     "cross_scope_confirmed": proposed["cross_scope_confirmed"]})
         if remember:
             save_rule(connection, scope_id, rule_key, proposed["category_id"])

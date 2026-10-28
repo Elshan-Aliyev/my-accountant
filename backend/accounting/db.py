@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -643,6 +643,72 @@ def _verify_categorization_schema(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[7] = _migration_7
+
+
+def _migration_8(connection: sqlite3.Connection) -> None:
+    """HST foundation: scope-owned tax categories, a tax choice per staged-row review, tax provenance on transactions.
+
+    Additive only. A tax category's treatment and rate never change (a different rate is a different category),
+    so a posted transaction's rate stays explainable. Existing transactions keep ``hst_treatment='undetermined'``
+    and no tax category: nothing is classified retroactively.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        CREATE TABLE tax_categories (
+            id TEXT PRIMARY KEY,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 80),
+            name_key TEXT NOT NULL,
+            treatment TEXT NOT NULL CHECK (treatment IN ('included', 'zero_rated', 'exempt')),
+            rate_bp INTEGER CHECK (rate_bp IS NULL OR (typeof(rate_bp) = 'integer' AND rate_bp BETWEEN 1 AND 5000)),
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            CHECK ((treatment = 'included') = (rate_bp IS NOT NULL)),
+            UNIQUE(id, scope_id)
+        );
+        CREATE UNIQUE INDEX tax_categories_name_key_uq ON tax_categories(scope_id, name_key);
+        CREATE TRIGGER tax_categories_no_delete BEFORE DELETE ON tax_categories BEGIN
+            SELECT RAISE(ABORT, 'tax categories are deactivated, never deleted');
+        END;
+        CREATE TRIGGER tax_categories_fixed BEFORE UPDATE OF scope_id, treatment, rate_bp ON tax_categories
+        WHEN NEW.scope_id IS NOT OLD.scope_id OR NEW.treatment IS NOT OLD.treatment OR NEW.rate_bp IS NOT OLD.rate_bp BEGIN
+            SELECT RAISE(ABORT, 'a tax category keeps its scope, treatment and rate');
+        END;
+
+        ALTER TABLE import_record_reviews ADD COLUMN tax_category_id TEXT REFERENCES tax_categories(id) ON DELETE RESTRICT;
+        CREATE TRIGGER import_record_reviews_tax_scope_insert BEFORE INSERT ON import_record_reviews
+        WHEN NEW.tax_category_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM tax_categories WHERE id = NEW.tax_category_id AND scope_id = NEW.scope_id) BEGIN
+            SELECT RAISE(ABORT, 'review tax category must belong to the review scope');
+        END;
+        CREATE TRIGGER import_record_reviews_tax_scope_update BEFORE UPDATE OF tax_category_id ON import_record_reviews
+        WHEN NEW.tax_category_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM tax_categories WHERE id = NEW.tax_category_id AND scope_id = NEW.scope_id) BEGIN
+            SELECT RAISE(ABORT, 'review tax category must belong to the review scope');
+        END;
+
+        ALTER TABLE transactions ADD COLUMN tax_category_id TEXT REFERENCES tax_categories(id) ON DELETE RESTRICT;
+        ALTER TABLE transactions ADD COLUMN tax_rate_bp INTEGER CHECK (tax_rate_bp IS NULL OR (typeof(tax_rate_bp) = 'integer' AND tax_rate_bp BETWEEN 1 AND 5000));
+        CREATE TRIGGER transactions_tax_scope_insert BEFORE INSERT ON transactions
+        WHEN NEW.tax_category_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM tax_categories WHERE id = NEW.tax_category_id AND scope_id = NEW.scope_id) BEGIN
+            SELECT RAISE(ABORT, 'transaction tax category must belong to the transaction scope');
+        END;
+        """
+    )
+    _verify_tax_schema(connection)
+
+
+def _verify_tax_schema(connection: sqlite3.Connection) -> None:
+    violations = []
+    for table in ("tax_categories", "import_record_reviews", "transactions"):
+        violations += connection.execute(f'PRAGMA foreign_key_check("{table}")').fetchall()
+    if violations:
+        raise RuntimeError(f"migration 8 produced {len(violations)} foreign-key violations")
+
+
+_MIGRATIONS[8] = _migration_8
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

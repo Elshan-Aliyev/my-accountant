@@ -39,7 +39,7 @@ def test_fresh_database_reaches_version_7_with_categorization_schema():
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     migrate(connection)
-    assert db.SCHEMA_VERSION == 7 and versions(connection) == list(range(1, 8))
+    assert db.SCHEMA_VERSION >= 7 and versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     assert "name_key" in {r[1] for r in connection.execute("PRAGMA table_info(expense_categories)")}
     assert "category_id" in {r[1] for r in connection.execute("PRAGMA table_info(import_record_reviews)")}
     assert {"id", "scope_id", "match_key", "category_id", "is_active"} <= {r[1] for r in connection.execute("PRAGMA table_info(vendor_rules)")}
@@ -104,5 +104,5 @@ def test_recovery_sets_work_on_the_version_7_schema(tmp_path, monkeypatch):
     migrate(connection, backup_dir=tmp_path / "backups")
     connection.close()
     manifest = create_recovery_set(path, tmp_path / "evidence", tmp_path / "sets", "v7")
-    assert manifest["database"]["schema_versions"] == list(range(1, 8))
+    assert manifest["database"]["schema_versions"] == list(range(1, db.SCHEMA_VERSION + 1))
     assert verify_recovery_set(tmp_path / "sets" / manifest["set_name"])["status"] == "verified"

@@ -11,10 +11,11 @@ function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
   return {
     id: "r1", batch_id: "b1", scope_id: "default-personal", transaction_date: null, description: "Synthetic Staged",
     debit_minor: null, credit_minor: null, currency: null,
-    review: { account_id: null, account_name: null, category_id: null, transaction_date: null, description: null, direction: null,
+    review: { account_id: null, account_name: null, category_id: null, tax_category_id: null, transaction_date: null, description: null, direction: null,
       amount_minor: null, currency: null, overlap_confirmed: false, cross_scope_confirmed: false, status: "pending" },
     effective: { transaction_date: null, description: "Synthetic Staged", direction: null, amount_minor: null, currency: null },
     category: { id: null, name: null, source: null, rule_id: null },
+    tax: { id: null, name: null, treatment: "undetermined", rate_bp: null, source: null, calculation: null, explanation: "" },
     findings: [{ code: "account_missing", field: "account_id", message: "Choose the account this transaction belongs to." }],
     eligible: false,
     ...overrides,
