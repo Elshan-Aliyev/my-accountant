@@ -1,6 +1,6 @@
 [package]
 name = "accounting-intelligence"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first accounting desktop application"
 authors = ["you"]
 edition = "2021"

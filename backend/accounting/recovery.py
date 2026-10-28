@@ -117,10 +117,15 @@ def _documents(database: Path) -> list[tuple[str, str, str, bool]]:
     """(document_id, scope_id, sha256, evidence_required) for every document in a database file."""
     connection = sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)
     try:
+        # Before migration 3, documents had no scope column (and no evidence existed); their scope is their batch's.
+        scoped = "scope_id" in {row[1] for row in connection.execute("PRAGMA table_info(source_documents)")}
+        scope = "d.scope_id" if scoped else (
+            "COALESCE((SELECT b.scope_id FROM import_batch_files f JOIN import_batches b ON b.id = f.batch_id "
+            "WHERE f.document_id = d.id ORDER BY f.rowid LIMIT 1), 'unscoped')")
         return [(row[0], row[1], row[2], bool(row[3])) for row in connection.execute(
-            "SELECT d.id, d.scope_id, d.sha256, EXISTS (SELECT 1 FROM audit_events e "
+            f"SELECT d.id, {scope} AS scope_id, d.sha256, EXISTS (SELECT 1 FROM audit_events e "
             "WHERE e.action = 'import_evidence_preserved' AND e.entity_id = d.id) "
-            "FROM source_documents d ORDER BY d.scope_id, d.id")]
+            "FROM source_documents d ORDER BY scope_id, d.id")]
     except sqlite3.DatabaseError as exc:
         raise RecoveryError("database_unreadable") from exc
     finally:

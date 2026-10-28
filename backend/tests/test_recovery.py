@@ -310,3 +310,39 @@ def test_restored_set_can_itself_be_backed_up_again(app):
     again = create_recovery_set(target / "accounting.sqlite3", target / "evidence", app["tmp"] / "second", "again")
     assert again["evidence_count"] == 3
     assert verify_recovery_set(app["tmp"] / "second" / again["set_name"])["status"] == "verified"
+
+
+def test_a_schema_2_database_gets_a_verified_recovery_set_that_migrates(tmp_path, monkeypatch):
+    """The live pre-Sprint-3 database is schema 2 (no scope on documents, no evidence events): it must be protectable."""
+    import accounting.db as db
+
+    real = db.SCHEMA_VERSION
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    path = tmp_path / "v2.sqlite3"
+    connection = connect(path)
+    migrate(connection)
+    connection.executescript(
+        "INSERT INTO import_batches(id,scope_id,selected_folder,status) VALUES ('b2','default-business','x','completed');"
+        f"INSERT INTO source_documents(id,sha256,file_name,original_path,size_bytes,detected_format) VALUES ('d2','{'a' * 64}','s.csv','x',1,'csv');"
+        f"INSERT INTO import_batch_files(id,batch_id,document_id,relative_path,original_path,sha256,status) VALUES ('f2','b2','d2','s.csv','x','{'a' * 64}','parsed');"
+        "INSERT INTO import_records(id,batch_file_id,source_locator,extraction_method,record_json) VALUES ('r2','f2','row:2','csv','{}');")
+    connection.commit()
+    connection.close()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", real)
+    before = sha(path.read_bytes())
+
+    manifest = create_recovery_set(path, tmp_path / "evidence", tmp_path / "sets", "pre-v3")
+    assert manifest["database"]["schema_versions"] == [1, 2]
+    assert manifest["evidence_count"] == 0
+    assert manifest["documents_without_evidence"] == [{"document_id": "d2", "scope_id": "default-business", "reason": "not_captured"}]
+    set_dir = tmp_path / "sets" / manifest["set_name"]
+    assert verify_recovery_set(set_dir)["status"] == "verified"
+    assert sha(path.read_bytes()) == before  # the source is only read
+
+    restored = tmp_path / "restored" / "accounting.sqlite3"
+    restore_recovery_set(set_dir, restored.parent)
+    upgraded = connect(restored)
+    migrate(upgraded, backup_dir=tmp_path / "backups")
+    assert [r[0] for r in upgraded.execute("SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, SCHEMA_VERSION + 1))
+    assert upgraded.execute("SELECT scope_id FROM source_documents WHERE id = 'd2'").fetchone()[0] == "default-business"
+    upgraded.close()
