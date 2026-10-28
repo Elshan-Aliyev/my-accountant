@@ -31,6 +31,8 @@ EVIDENCE_MESSAGES = {
     "evidence_write_failed": "A verified copy of the original file could not be saved; retry is available.",
     "evidence_integrity_failed": "The saved copy of the original file did not match it; the file needs review.",
     "evidence_identifier_invalid": "The original file could not be stored safely.",
+    "evidence_missing": "The saved copy of the original file is missing.",
+    "evidence_unreadable": "The saved copy of the original file could not be read.",
 }
 
 
@@ -114,6 +116,25 @@ def _existing(final: Path, sha256: str) -> str:
     if not matches:
         raise EvidenceError("evidence_integrity_failed")
     return "verified_existing"
+
+
+def verify_evidence(root: Path, scope_id: str, document_id: str, sha256: str) -> None:
+    """Check the evidence file itself, read-only: present now, at its canonical path, and matching ``sha256``.
+
+    The path comes only from internal identifiers. A symbolic link or junction anywhere between the evidence
+    root and the file is rejected, even when it leads to the right bytes. Raises EvidenceError; never repairs.
+    """
+    path = evidence_path(root, scope_id, document_id)
+    expected = Path(root).resolve() / scope_id / f"{document_id}.evidence"
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or path.parent.is_junction() or path.resolve() != expected:
+            raise EvidenceError("evidence_identifier_invalid")
+        if not path.is_file():
+            raise EvidenceError("evidence_missing")
+        if _sha256_file(path) != sha256:
+            raise EvidenceError("evidence_integrity_failed")
+    except OSError as exc:
+        raise EvidenceError("evidence_unreadable") from exc
 
 
 def evidence_status(connection: sqlite3.Connection, root: Path, scope_id: str, document_id: str) -> dict[str, Any]:

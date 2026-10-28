@@ -22,6 +22,7 @@ from accounting.accounts import (
     update_account,
 )
 from accounting.db import connect, migrate
+from accounting.posting import PostingError, post_batch
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
 from accounting.imports import (
     NOT_FOUND,
@@ -296,6 +297,18 @@ def get_batch_validation(scope_id: str, batch_id: str) -> dict:
     try:
         with _connection() as connection:
             return validate_batch(connection, scope_id, batch_id)
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
+
+
+@app.post("/scopes/{scope_id}/imports/{batch_id}/post")
+def post_import(scope_id: str, batch_id: str) -> dict:
+    """Post every included row of a ready batch as ledger transactions, all or nothing. Safe to retry."""
+    try:
+        with _connection() as connection:
+            return post_batch(connection, scope_id, batch_id, evidence_directory(database_path()))
+    except PostingError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
     except ImportErrorDetail as exc:
         raise _http_error(exc, 404) from exc
 

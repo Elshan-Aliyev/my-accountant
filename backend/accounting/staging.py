@@ -9,12 +9,13 @@ same state always gives the same findings.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import date
 from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
-from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _overlap_fingerprint, _require_batch
+from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 
 # Parser review reasons and what resolves them.
 DATE_REASONS = {"missing_date", "unrecognized_date", "ambiguous_date", "missing_date_column"}
@@ -52,11 +53,13 @@ BATCH_FINDINGS = {
     "files_need_retry": "Some files in this import failed. Retry or review them first.",
     "files_not_processed": "Some files in this import have not been processed yet.",
     "no_rows_to_post": "There are no rows to post in this import.",
+    "already_posted": "This import has been posted.",
 }
 ROW_LIMIT = 200
 POSTED = "This row has already been posted and can no longer be changed."
 INACTIVE = "This account is inactive. Choose an active account."
 PROCESSING = "This import is still being processed."
+BATCH_POSTED = "This import has been posted, so its rows can no longer be changed."
 OVERRIDES = ("transaction_date", "description", "direction", "amount_minor", "currency")
 
 
@@ -111,26 +114,114 @@ def _valid_date(value: str) -> bool:
         return False
 
 
-def _corrected_overlap(connection: sqlite3.Connection, row: sqlite3.Row, effective: dict[str, Any]) -> bool:
-    """Does a correction make this row match a row from another document (the importer's overlap rule)?"""
-    if all(row[name] is None for name in ("o_date", "o_description", "o_direction", "o_amount", "o_currency")):
-        return False
-    amount = effective["amount_minor"]
-    fingerprint = _overlap_fingerprint(row["scope_id"], {
-        "account_identifier": row["account_identifier"], "description": effective["description"],
-        "transaction_date": effective["transaction_date"], "currency": effective["currency"],
-        "debit_minor": amount if effective["direction"] == "debit" else None,
-        "credit_minor": amount if effective["direction"] == "credit" else None,
-    })
-    if not fingerprint or fingerprint == row["overlap_fingerprint"]:
-        return False
-    return connection.execute(
-        "SELECT 1 FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id JOIN import_batches b ON b.id = f.batch_id "
-        "WHERE b.scope_id = ? AND f.document_id <> ? AND r.overlap_fingerprint = ? LIMIT 1",
-        (row["scope_id"], row["document_id"], fingerprint)).fetchone() is not None
+def _match_keys(identifier: str | None, account_id: str | None, effective: dict[str, Any]) -> set[tuple]:
+    """Exact-match keys on effective values: the importer's statement key and, once assigned, the account key.
+
+    Same normalization as the importer's overlap fingerprint; nothing fuzzy, and nothing missing is inferred.
+    """
+    fields = (effective["transaction_date"], re.sub(r"\s+", " ", (effective["description"] or "").strip()).casefold(),
+              effective["direction"], effective["amount_minor"], (effective["currency"] or "").upper())
+    if not all(fields):
+        return set()
+    keys = set()
+    if statement := re.sub(r"\s+", "", identifier or "").casefold():
+        keys.add(("statement", statement, *fields))
+    if account_id:
+        keys.add(("account", account_id, *fields))
+    return keys
 
 
-def _findings(connection: sqlite3.Connection, row: sqlite3.Row, has_evidence: bool) -> list[dict[str, str]]:
+_CORRECTED = "(v.transaction_date IS NOT NULL OR v.description IS NOT NULL OR v.direction IS NOT NULL OR v.amount_minor IS NOT NULL OR v.currency IS NOT NULL)"
+_STAGED_AMOUNT = ("COALESCE(r.debit_minor, r.credit_minor, "
+                  "CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.unsigned_amount_minor') END)")
+# Non-excluded staged rows of a scope whose effective (date, amount) may be in :dates x :amounts, with their
+# effective values. Rows without a date or amount correction are narrowed on the date index and the amount
+# before any join; corrected rows come from the (small) reviews table.
+_CANDIDATES = (
+    "SELECT r.id, f.document_id, r.account_identifier, v.account_id, COALESCE(v.status, 'pending') AS status, "
+    f"{_CORRECTED} AS corrected, COALESCE(v.transaction_date, r.transaction_date) AS transaction_date, "
+    "COALESCE(v.description, r.description) AS description, "
+    "COALESCE(v.direction, CASE WHEN r.debit_minor IS NOT NULL THEN 'debit' WHEN r.credit_minor IS NOT NULL THEN 'credit' END) AS direction, "
+    f"COALESCE(v.amount_minor, {_STAGED_AMOUNT}) AS amount_minor, COALESCE(v.currency, r.currency) AS currency "
+    "FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id JOIN import_batches b ON b.id = f.batch_id "
+    "LEFT JOIN import_record_reviews v ON v.record_id = r.id "
+    "WHERE b.scope_id = :scope AND COALESCE(v.status, 'pending') <> 'excluded' AND ("
+    f"(r.transaction_date IN (SELECT value FROM json_each(:dates)) AND {_STAGED_AMOUNT} IN (SELECT value FROM json_each(:amounts)) "
+    "AND v.transaction_date IS NULL AND v.amount_minor IS NULL) "
+    "OR r.id IN (SELECT record_id FROM import_record_reviews WHERE scope_id = :scope "
+    "AND (transaction_date IS NOT NULL OR amount_minor IS NOT NULL)))"
+)
+# Ledger transactions of a scope; one without a staged source counts as its own document.
+_LEDGER = (
+    "SELECT t.account_id, t.transaction_date, t.description, t.original_amount_kind AS direction, t.original_amount_minor AS amount_minor, "
+    "t.original_currency AS currency, COALESCE(f.document_id, 'ledger:' || t.id) AS document_id FROM transactions t "
+    "LEFT JOIN import_records r ON r.id = t.source_record_id LEFT JOIN import_batch_files f ON f.id = r.batch_file_id "
+    "WHERE t.scope_id = :scope AND t.transaction_date IN (SELECT value FROM json_each(:dates)) "
+    "AND t.original_amount_minor IN (SELECT value FROM json_each(:amounts))"
+)
+# Only a (date, amount) pair seen in two documents can hold a match, so exact matching is limited to those.
+_COLLISIONS = (
+    f"SELECT transaction_date, amount_minor FROM (SELECT document_id, transaction_date, amount_minor FROM ({_CANDIDATES}) "
+    f"UNION ALL SELECT document_id, transaction_date, amount_minor FROM ({_LEDGER})) "
+    "WHERE transaction_date IN (SELECT value FROM json_each(:dates)) AND amount_minor IN (SELECT value FROM json_each(:amounts)) "
+    "GROUP BY transaction_date, amount_minor HAVING COUNT(DISTINCT document_id) > 1"
+)
+
+
+def _effective_pair(row: sqlite3.Row) -> tuple[Any, Any]:
+    """(date, amount) of the effective values, the cheap part of the match key."""
+    amount = row["o_amount"] if row["o_amount"] is not None else row["debit_minor"] if row["debit_minor"] is not None else row["credit_minor"]
+    if amount is None:
+        amount = _effective(row)["amount_minor"]
+    return (row["o_date"] if row["o_date"] is not None else row["transaction_date"]), amount
+
+
+def _effective_overlaps(connection: sqlite3.Connection, scope_id: str, rows: list[sqlite3.Row]) -> set[str]:
+    """IDs of pending rows whose effective values match a row or transaction from another document in the scope.
+
+    The importer already flags uncorrected rows that match on the statement key (``overlap_candidate``), so
+    that pair is left to its flag unless the other row is posted. Everything the importer could not see is
+    flagged here: corrected values on either side, a match on the assigned account across different statement
+    labels, and any match with a posted row or ledger transaction. Excluded rows never count; rows from the
+    same document never count (identical lines in one statement are separate, e.g. recurring payments).
+    """
+    pending = {row["id"]: (row, _effective_pair(row)) for row in rows if row["review_status"] == "pending"}
+    pairs = {pair for _, pair in pending.values() if pair[0] and pair[1]}
+    if not pairs:
+        return set()
+    query = {"scope": scope_id, "dates": json.dumps(sorted({d for d, _ in pairs})), "amounts": json.dumps(sorted({a for _, a in pairs}))}
+    collisions = {tuple(pair) for pair in connection.execute(_COLLISIONS, query)} & pairs
+    if not collisions:
+        return set()
+    targets = {}
+    for record_id, (row, pair) in pending.items():
+        if pair in collisions:
+            corrected = any(row[name] is not None for name in ("o_date", "o_description", "o_direction", "o_amount", "o_currency"))
+            targets[record_id] = (_match_keys(row["account_identifier"], row["account_id"], _effective(row)), row["document_id"], corrected)
+    query = {"scope": scope_id, "dates": json.dumps(sorted({d for d, _ in collisions})),
+             "amounts": json.dumps(sorted({a for _, a in collisions}))}
+    index: dict[tuple, list[tuple]] = {}  # key -> (document, corrected or posted, all keys of that row)
+    for other in connection.execute(_CANDIDATES, query):
+        other_keys = _match_keys(other["account_identifier"], other["account_id"], dict(other))
+        for key in other_keys:
+            index.setdefault(key, []).append((other["document_id"], bool(other["corrected"]) or other["status"] == "posted", other_keys))
+    for tx in connection.execute(_LEDGER, query):
+        tx_keys = _match_keys(None, tx["account_id"], dict(tx))
+        for key in tx_keys:
+            index.setdefault(key, []).append((tx["document_id"], True, tx_keys))
+    flagged = set()
+    for record_id, (keys, document_id, corrected) in targets.items():
+        for key in keys:
+            for other_document, other_changed, other_keys in index.get(key, ()):
+                if other_document == document_id:
+                    continue
+                if not (corrected or other_changed) and any(k[0] == "statement" for k in keys & other_keys):
+                    continue  # both as imported and on the same statement key: the importer's own rule covers it
+                flagged.add(record_id)
+    return flagged
+
+
+def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[dict[str, str]]:
     if row["review_status"] in ("excluded", "posted"):
         return []
     effective = _effective(row)
@@ -164,7 +255,7 @@ def _findings(connection: sqlite3.Connection, row: sqlite3.Row, has_evidence: bo
         codes.add("account_currency_mismatch")
     if reasons & CURRENCY_REASONS and row["o_currency"] is None:
         codes.add("currency_needs_review")
-    if ("overlap_candidate" in reasons or _corrected_overlap(connection, row, effective)) and not row["overlap_confirmed"]:
+    if ("overlap_candidate" in reasons or overlapped) and not row["overlap_confirmed"]:
         codes.add("overlap_unconfirmed")
     if "cross_scope_duplicate" in reasons and not row["cross_scope_confirmed"]:
         codes.add("cross_scope_unconfirmed")
@@ -177,8 +268,8 @@ def _findings(connection: sqlite3.Connection, row: sqlite3.Row, has_evidence: bo
     return [{"code": code, "field": FINDINGS[code][0], "message": FINDINGS[code][1]} for code in sorted(codes)]
 
 
-def _decorate(connection: sqlite3.Connection, row: sqlite3.Row, has_evidence: bool) -> dict[str, Any]:
-    findings = _findings(connection, row, has_evidence)
+def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> dict[str, Any]:
+    findings = _findings(row, has_evidence, overlapped)
     return {
         "review": {
             "account_id": row["account_id"], "account_name": row["account_name"],
@@ -201,7 +292,9 @@ def decorate_records(connection: sqlite3.Connection, scope_id: str, items: list[
     rows = {row["id"]: row for row in connection.execute(
         _ROWS + f"WHERE b.scope_id = ? AND r.id IN ({marks})", (scope_id, *[item["id"] for item in items]))}
     evidence = _evidence_recorded(connection, {row["document_id"] for row in rows.values()})
-    return [item | _decorate(connection, rows[item["id"]], rows[item["id"]]["document_id"] in evidence) for item in items]
+    overlapped = _effective_overlaps(connection, scope_id, list(rows.values()))
+    return [item | _decorate(rows[item["id"]], rows[item["id"]]["document_id"] in evidence, item["id"] in overlapped)
+            for item in items]
 
 
 def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> dict[str, Any]:
@@ -209,13 +302,14 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
     _require_batch(connection, scope_id, batch_id)
     rows = connection.execute(_ROWS + "WHERE b.id = ? AND b.scope_id = ? ORDER BY r.rowid", (batch_id, scope_id)).fetchall()
     evidence = _evidence_recorded(connection, {row["document_id"] for row in rows})
+    overlapped = _effective_overlaps(connection, scope_id, rows)
     counts = {"rows": len(rows), "excluded": 0, "posted": 0, "ready": 0, "needs_attention": 0}
     attention: list[dict[str, Any]] = []
     for row in rows:
         if row["review_status"] in ("excluded", "posted"):
             counts[row["review_status"]] += 1
             continue
-        findings = _findings(connection, row, row["document_id"] in evidence)
+        findings = _findings(row, row["document_id"] in evidence, row["id"] in overlapped)
         if findings:
             counts["needs_attention"] += 1
             if len(attention) < ROW_LIMIT:
@@ -224,14 +318,15 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
             counts["ready"] += 1
     batch = connection.execute("SELECT status FROM import_batches WHERE id = ?", (batch_id,)).fetchone()
     file_states = {row[0] for row in connection.execute("SELECT status FROM import_batch_files WHERE batch_id = ?", (batch_id,))}
-    batch_codes = []
+    posting = posting_summary(connection, scope_id, batch_id)
+    batch_codes = ["already_posted"] if posting else []
     if batch["status"] == "processing":
         batch_codes.append("batch_processing")
     if "failed" in file_states:
         batch_codes.append("files_need_retry")
     if file_states & {"discovered", "processing"}:
         batch_codes.append("files_not_processed")
-    if counts["ready"] + counts["needs_attention"] == 0:
+    if counts["ready"] + counts["needs_attention"] == 0 and not posting:
         batch_codes.append("no_rows_to_post")
     return {
         "batch_id": batch_id,
@@ -240,7 +335,23 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
         "batch_findings": [{"code": code, "message": BATCH_FINDINGS[code]} for code in batch_codes],
         "rows": attention,
         "rows_truncated": counts["needs_attention"] > len(attention),
+        "posting": posting,
     }
+
+
+def posting_summary(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> dict[str, Any] | None:
+    """The batch's recorded posting, or None. The same answer every time, so a retry can return it."""
+    posting = connection.execute(
+        "SELECT posted_count, excluded_count, posted_at FROM import_batch_postings WHERE batch_id = ? AND scope_id = ?",
+        (batch_id, scope_id)).fetchone()
+    if posting is None:
+        return None
+    transaction_ids = [row[0] for row in connection.execute(
+        "SELECT t.id FROM transactions t JOIN import_records r ON r.id = t.source_record_id "
+        "JOIN import_batch_files f ON f.id = r.batch_file_id WHERE f.batch_id = ? AND t.scope_id = ? ORDER BY r.rowid",
+        (batch_id, scope_id))]
+    return {"batch_id": batch_id, "scope_id": scope_id, "status": "posted", "posted_count": posting["posted_count"],
+            "excluded_count": posting["excluded_count"], "posted_at": posting["posted_at"], "transaction_ids": transaction_ids}
 
 
 def _row(connection: sqlite3.Connection, scope_id: str, record_id: str) -> sqlite3.Row:
@@ -252,7 +363,8 @@ def _row(connection: sqlite3.Connection, scope_id: str, record_id: str) -> sqlit
 
 def review_record(connection: sqlite3.Connection, scope_id: str, record_id: str) -> dict[str, Any]:
     row = _row(connection, scope_id, record_id)
-    return _decorate(connection, row, row["document_id"] in _evidence_recorded(connection, {row["document_id"]}))
+    return _decorate(row, row["document_id"] in _evidence_recorded(connection, {row["document_id"]}),
+                     row["id"] in _effective_overlaps(connection, scope_id, [row]))
 
 
 def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, changes: dict[str, Any]) -> dict[str, Any]:
@@ -262,6 +374,8 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
         raise ReviewError(PROCESSING)
     if row["review_status"] == "posted":
         raise ReviewError(POSTED)
+    if posting_summary(connection, scope_id, row["batch_id"]):
+        raise ReviewError(BATCH_POSTED)
     if changes.get("account_id") is not None:
         account = connection.execute(
             "SELECT is_active FROM bank_accounts WHERE id = ? AND scope_id = ?", (changes["account_id"], scope_id)).fetchone()

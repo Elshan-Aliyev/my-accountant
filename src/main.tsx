@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
 import "./styles.css";
 
 type Scope = { id: string; name: string; scope_type: "personal" | "business" };
@@ -80,13 +81,16 @@ async function request<T>(config: BackendConfig, path: string, init?: RequestIni
   });
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
+    let detail: unknown;
     try {
       const body = await response.json();
-      message = errorDetailMessage(body.detail, response.status);
+      detail = body.detail;
+      message = errorDetailMessage(detail, response.status);
     } catch {
       // Keep the transport message when the response has no JSON body.
     }
-    throw new Error(message);
+    // The structured detail stays on the error so a refusal can list the rows it names.
+    throw Object.assign(new Error(message), { detail });
   }
   return response.json() as Promise<T>;
 }
@@ -126,6 +130,9 @@ function App() {
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewMessage, setReviewMessage] = useState("");
   const [validation, setValidation] = useState<ValidationResult | null>(null);
+  const [postingInFlight, setPostingInFlight] = useState(false);
+  const [postingMessage, setPostingMessage] = useState("");
+  const [postingProblems, setPostingProblems] = useState<ReturnType<typeof problemRows>>([]);
   // What is on screen right now; responses for anything else are dropped.
   const shown = useRef({ scope: "", batch: "" });
   const accountsLoader = useRef<HistoryLoader | null>(null);
@@ -225,11 +232,13 @@ function App() {
 
   const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig) => {
     const scopePath = `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}`;
-    const [documentRows, pageData, overlapRows] = await Promise.all([
+    const [documentRows, pageData, overlapRows, readiness] = await Promise.all([
       request<SourceDocument[]>(config, `${scopePath}/documents`),
       request<RecordPage>(config, `${scopePath}/records?page=${page}&page_size=25&review_status=${filter}`),
       request<Overlap[]>(config, `${scopePath}/overlaps`),
+      request<ValidationResult>(config, `${scopePath}/validation`),
     ]);
+    if (shown.current.scope !== batch.scope_id) return;
     setDocuments(documentRows);
     setRecordPage(pageData);
     setRecordPageNumber(page);
@@ -237,7 +246,34 @@ function App() {
     setSelectedRecord(null);
     setReviewForm(null);
     setReviewMessage("");
-    setValidation(null);
+    setValidation(readiness);
+    setPostingMessage("");
+    setPostingProblems([]);
+  };
+
+  const postBatch = async () => {
+    if (!activeBatch || !validation || !canPost(validation, postingInFlight)) return;
+    if (!window.confirm(confirmPostingText(validation))) return;
+    const batch = activeBatch;
+    const isShown = () => shown.current.scope === batch.scope_id && shown.current.batch === batch.id;
+    setPostingInFlight(true);
+    setPostingMessage("");
+    setPostingProblems([]);
+    try {
+      const result = await request<PostingResult>(backendConfig,
+        `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/post`, { method: "POST" });
+      if (!resultIsShown(result, shown.current.scope, shown.current.batch)) return;
+      await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig);
+      setPostingMessage(summarizePosting(result));
+    } catch (reason) {
+      if (!isShown()) return;
+      setPostingMessage(postingFailureMessage(reason));
+      setPostingProblems(problemRows(reason));
+      // Whatever happened (a refusal or a lost response), show the batch's real state from the server.
+      await checkReadiness();
+    } finally {
+      setPostingInFlight(false);
+    }
   };
 
   const checkReadiness = async () => {
@@ -329,7 +365,7 @@ function App() {
       const processed = await request<ImportBatch>(backendConfig, `${scopePath}/${encodeURIComponent(batch.id)}/process`, { method: "POST" });
       setActiveBatch(processed);
       await loadBatchPanel(processed, 1, reviewFilter, backendConfig);
-      setNotice(`Import finished: ${processed.record_count} staged extraction rows; ${processed.overlap_candidate_count ?? 0} possible overlaps flagged for review. No rows were posted to the accounting register.`);
+      setNotice(`Import finished: ${processed.record_count} staged extraction rows; ${processed.overlap_candidate_count ?? 0} possible overlaps flagged for review. Nothing is posted until you choose “Post to ledger”.`);
       await refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The folder could not be imported.");
@@ -422,6 +458,8 @@ function App() {
     setReviewForm(null);
     setReviewMessage("");
     setValidation(null);
+    setPostingMessage("");
+    setPostingProblems([]);
   };
 
   shown.current = { scope: scopeId, batch: activeBatch?.scope_id === scopeId ? activeBatch.id : "" };
@@ -566,7 +604,9 @@ function App() {
                     <div><strong>{activeBatch.counts?.duplicate ?? 0}</strong><span>Duplicates</span></div>
                     <div><strong>{activeBatch.overlap_candidate_count ?? 0}</strong><span>Possible overlaps</span></div>
                   </div>
-                  <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing has been approved or posted to accounting transactions.</div>
+                  {validation?.posting
+                    ? <div className="staging-notice posted-notice"><span>✓</span> Posted to the ledger on {new Date(validation.posting.posted_at).toLocaleString()}: {validation.posting.posted_count} transactions{validation.posting.excluded_count ? `, ${validation.posting.excluded_count} excluded rows not posted` : ""}.</div>
+                    : <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing in this import has been posted to accounting transactions yet.</div>}
                   {!!activeBatch.retryable_file_count && (
                     <div className="retry-row"><span>{activeBatch.retryable_file_count} failed file(s) can be retried.</span><button className="subtle-button" onClick={() => void retryFailedFiles()} disabled={busy}>Retry failed files</button></div>
                   )}
@@ -582,12 +622,23 @@ function App() {
                     {!activeBatch.files?.length && <div className="detail-empty">No document details available.</div>}
                   </div>
                   <div className="review-section">
-                    <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className="not-posted-pill">NOT POSTED</span></div>
+                    <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className={validation?.posting ? "posted-pill" : "not-posted-pill"}>{validation?.posting ? "POSTED" : "NOT POSTED"}</span></div>
                     <div className="review-toolbar"><label htmlFor="review-filter">Show rows</label><select id="review-filter" value={reviewFilter} onChange={(event) => void changeReviewFilter(event.target.value)}><option value="all">All rows</option><option value="needs_review">Needs review</option><option value="clear">No parser warnings</option></select><span>{recordPage?.total ?? 0} rows</span></div>
                     <div className="readiness-bar">
-                      <button className="subtle-button" onClick={() => void checkReadiness()} disabled={busy || reviewBusy}>Check readiness</button>
-                      {validation && <span className={validation.ready ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
+                      <button className="subtle-button" onClick={() => void checkReadiness()} disabled={busy || reviewBusy || postingInFlight}>Check readiness</button>
+                      {!validation?.posting && <button className="primary-button" onClick={() => void postBatch()} disabled={busy || reviewBusy || !canPost(validation, postingInFlight)}>{postingInFlight ? <><span className="spinner" /> Posting…</> : "Post to ledger"}</button>}
+                      {validation && <span className={validation.posting ? "readiness-posted" : validation.ready ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
                     </div>
+                    {postingMessage && <div className="notice account-notice">{postingMessage}</div>}
+                    {postingProblems.length > 0 && (
+                      <ul className="readiness-list">
+                        {postingProblems.slice(0, 5).map((row) => <li key={row.record_id}><button className="subtle-button" onClick={() => void openRecord(row.record_id)}>{row.source_locator}</button> {row.text}</li>)}
+                        {postingProblems.length > 5 && <li>…and {postingProblems.length - 5} more rows.</li>}
+                      </ul>
+                    )}
+                    {validation?.posting && (
+                      <details className="posted-ids"><summary>Transaction IDs ({validation.posting.transaction_ids.length})</summary><code>{validation.posting.transaction_ids.join("\n")}</code></details>
+                    )}
                     {validation && validation.rows.length > 0 && (
                       <ul className="readiness-list">
                         {validation.rows.slice(0, 5).map((row) => <li key={row.record_id}><button className="subtle-button" onClick={() => void openRecord(row.record_id)}>{row.source_locator}</button> {row.findings.map((finding) => finding.message).join(" ")}</li>)}
@@ -612,14 +663,14 @@ function App() {
                     <div className="pagination-row"><span>Page {recordPage?.page ?? 1} of {Math.max(1, Math.ceil((recordPage?.total ?? 0) / (recordPage?.page_size ?? 25)))}</span><div><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber - 1)} disabled={recordPageNumber <= 1}>Previous</button><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber + 1)} disabled={!recordPage || recordPageNumber * recordPage.page_size >= recordPage.total}>Next</button></div></div>
                     {selectedRecord && <section className="evidence-card"><div className="evidence-heading"><div><span className="eyebrow">SOURCE EVIDENCE</span><h4>{selectedRecord.file_name} · {selectedRecord.source_locator}</h4></div><span className={`status-pill status-${selectedRecord.source_status}`}>{selectedRecord.source_status === "available" ? "Source hash verified" : `Source ${selectedRecord.source_status}`}</span></div><p className="evidence-text">{selectedRecord.extracted_text || "No source text was extracted for this record."}</p><div className="evidence-meta"><span>Method: {selectedRecord.extraction_method}</span><span>SHA-256: {selectedRecord.sha256}</span><span>Document ID: {selectedRecord.document_id}</span></div><details><summary>Raw source values</summary><pre>{JSON.stringify(selectedRecord.raw_source_values, null, 2)}</pre></details></section>}
                     {selectedRecord && reviewForm && (() => {
-                      const locked = selectedRecord.review.status === "posted" || reviewBusy;
+                      const locked = selectedRecord.review.status === "posted" || !!validation?.posting || reviewBusy || postingInFlight;
                       const excluded = selectedRecord.review.status === "excluded";
                       const active = visibleAccounts.filter((item) => item.is_active);
                       const needsOverlap = selectedRecord.findings.some((f) => f.code === "overlap_unconfirmed") || selectedRecord.review.overlap_confirmed;
                       const needsCrossScope = selectedRecord.review_reasons.includes("cross_scope_duplicate");
                       const staged = selectedRecord.effective;
                       return <section className="review-card">
-                        <div className="evidence-heading"><div><span className="eyebrow">REVIEW AND CORRECT</span><h4>{excluded ? "Excluded from posting" : selectedRecord.eligible ? "Ready for posting" : "Needs attention"}</h4></div><span className="not-posted-pill">NOT POSTED</span></div>
+                        <div className="evidence-heading"><div><span className="eyebrow">REVIEW AND CORRECT</span><h4>{selectedRecord.review.status === "posted" ? "Posted to the ledger" : excluded ? "Excluded from posting" : selectedRecord.eligible ? "Ready for posting" : "Needs attention"}</h4></div><span className={selectedRecord.review.status === "posted" ? "posted-pill" : "not-posted-pill"}>{selectedRecord.review.status === "posted" ? "POSTED" : "NOT POSTED"}</span></div>
                         {selectedRecord.findings.length > 0 && <ul className="finding-list">{selectedRecord.findings.map((finding) => <li key={finding.code}>{finding.message}</li>)}</ul>}
                         <p className="review-hint">Leave a field empty to keep the value read from the file{staged.amount_minor !== null ? ` (amount ${formatMinor(staged.amount_minor)})` : ""}. The original extraction is never changed.</p>
                         <div className="account-form">

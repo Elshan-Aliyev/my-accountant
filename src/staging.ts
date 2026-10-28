@@ -1,4 +1,5 @@
 /** Review of staged rows: account assignment, corrections and posting readiness (nothing is posted here). */
+import { postedCounts, type PostingResult } from "./posting.ts";
 
 export type Finding = { code: string; field: string; message: string };
 export type Review = {
@@ -41,6 +42,7 @@ export type ValidationResult = {
   batch_findings: { code: string; message: string }[];
   rows: { record_id: string; source_locator: string; findings: Finding[] }[];
   rows_truncated: boolean;
+  posting: PostingResult | null;
 };
 /** Form values are strings; an empty string means "no correction: use the staged value". */
 export type ReviewForm = {
@@ -105,6 +107,7 @@ export function buildReviewPatch(record: ReviewedRecord, form: ReviewForm): Reco
 
 export function summarizeValidation(result: ValidationResult): string {
   const { counts } = result;
+  if (result.posting) return `Posted: ${postedCounts(result.posting)}.`;
   const excluded = counts.excluded ? ` (${counts.excluded} excluded)` : "";
   if (result.ready) return `Ready for posting: ${counts.ready} ${counts.ready === 1 ? "row" : "rows"}${excluded}.`;
   const parts = [];

@@ -91,6 +91,9 @@ h1 { font: 700 30px 'Segoe UI', sans-serif; letter-spacing: -1px; margin-top: 8p
 .readiness-bar { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 10px; }
 .readiness-ok { color: var(--green); font-weight: 600; }
 .readiness-blocked { color: #9b4f3f; }
+.readiness-posted { color: #2f5f8a; font-weight: 600; }
+.posted-ids { margin: 0 0 10px; font-size: 10px; color: #5e6b78; }
+.posted-ids code { display: block; white-space: pre-wrap; word-break: break-all; margin-top: 4px; }
 .readiness-list, .finding-list { margin: 4px 0 10px; padding-left: 18px; color: #9b4f3f; font-size: 10px; }
 .review-card { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; background: #fbfcfb; }
 .review-hint { color: var(--muted); font-size: 10px; margin: 6px 0 10px; }
@@ -145,6 +148,8 @@ h1 { font: 700 30px 'Segoe UI', sans-serif; letter-spacing: -1px; margin-top: 8p
 .review-section-heading, .evidence-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .review-section-heading h3 { font-size: 13px; margin-top: 4px; }
 .review-section-heading > span { color: var(--muted); font-size: 9px; }
+.posted-pill { color: #2f5f8a !important; background: #e8f0f8; border-radius: 20px; padding: 5px 8px; font-weight: 700; letter-spacing: .4px; }
+.posted-notice { background: #edf3f9; border-color: #d6e3ef; color: #2f5f8a; }
 .not-posted-pill { color: #8b7137 !important; background: #fbf4e4; border-radius: 20px; padding: 5px 8px; font-weight: 700; letter-spacing: .4px; }
 .review-toolbar { display: flex; align-items: center; gap: 8px; margin: 10px 0 7px; color: #77857d; font-size: 9px; }
 .review-toolbar select { border: 1px solid #dfe7e0; border-radius: 4px; background: #fff; color: #425449; padding: 5px 7px; font-size: 9px; }

@@ -66,11 +66,13 @@ def test_fresh_database_reaches_version_4_with_account_model():
 def test_populated_version_3_database_migrates_without_changing_other_data(tmp_path, monkeypatch):
     connection, path = v3_database(tmp_path, monkeypatch)
     untouched = ("import_batches", "import_batch_files", "import_records", "source_documents", "transactions", "accounting_scopes")
-    before = {table: rows(connection, table) for table in untouched}
+    columns = {table: [d[0] for d in connection.execute(f'SELECT * FROM "{table}" LIMIT 0').description] for table in untouched}
+    before = {table: [tuple(r) for r in rows(connection, table)] for table in untouched}
     migrate(connection, backup_dir=tmp_path / "backups")
     assert versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     assert len(list((tmp_path / "backups").glob(f"*pre-v{db.SCHEMA_VERSION}*.json"))) == 1
-    assert {table: rows(connection, table) for table in untouched} == before
+    # Later migrations may add columns (migration 6: transactions.source_record_id); existing values never change.
+    assert {table: [tuple(r[c] for c in columns[table]) for r in rows(connection, table)] for table in untouched} == before
     account = connection.execute("SELECT * FROM bank_accounts").fetchone()
     assert (account["id"], account["scope_id"], account["name"], account["name_key"], account["account_type"],
             account["currency"], account["is_active"], account["account_identifier"], account["institution_name"]) == (

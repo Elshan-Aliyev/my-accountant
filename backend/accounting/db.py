@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -490,6 +490,81 @@ def _verify_review_schema(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[5] = _migration_5
+
+
+def _migration_6(connection: sqlite3.Connection) -> None:
+    """Posting: each transaction links to the staged row it came from, and each batch is posted at most once.
+
+    Additive only (no rebuild). ``transactions`` is empty in every known database; existing rows keep a NULL
+    source. ``import_batch_postings`` is the batch's posted state and the idempotency key for retries.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        ALTER TABLE transactions ADD COLUMN source_record_id TEXT REFERENCES import_records(id) ON DELETE RESTRICT;
+        CREATE UNIQUE INDEX transactions_source_record_uq ON transactions(source_record_id) WHERE source_record_id IS NOT NULL;
+        -- Effective-value duplicate checks look staged rows up by date.
+        CREATE INDEX import_records_date_idx ON import_records(transaction_date);
+
+        CREATE TABLE import_batch_postings (
+            batch_id TEXT PRIMARY KEY REFERENCES import_batches(id) ON DELETE RESTRICT,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            posted_count INTEGER NOT NULL CHECK (typeof(posted_count) = 'integer' AND posted_count > 0),
+            excluded_count INTEGER NOT NULL CHECK (typeof(excluded_count) = 'integer' AND excluded_count >= 0),
+            posted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+
+        CREATE TRIGGER transactions_source_scope_insert BEFORE INSERT ON transactions
+        WHEN NEW.source_record_id IS NOT NULL BEGIN
+            SELECT RAISE(ABORT, 'transaction scope must match the staged row scope')
+            WHERE NOT EXISTS (SELECT 1 FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id
+                              JOIN import_batches b ON b.id = f.batch_id
+                              WHERE r.id = NEW.source_record_id AND b.scope_id = NEW.scope_id);
+        END;
+        CREATE TRIGGER transactions_source_immutable BEFORE UPDATE OF source_record_id, scope_id ON transactions
+        WHEN NEW.source_record_id IS NOT OLD.source_record_id OR NEW.scope_id IS NOT OLD.scope_id BEGIN
+            SELECT RAISE(ABORT, 'transaction source and scope are immutable');
+        END;
+        CREATE TRIGGER transactions_posted_no_delete BEFORE DELETE ON transactions
+        WHEN OLD.source_record_id IS NOT NULL BEGIN
+            SELECT RAISE(ABORT, 'posted transactions cannot be deleted');
+        END;
+
+        CREATE TRIGGER import_batch_postings_scope_insert BEFORE INSERT ON import_batch_postings BEGIN
+            SELECT RAISE(ABORT, 'posting scope must match the batch scope')
+            WHERE NOT EXISTS (SELECT 1 FROM import_batches WHERE id = NEW.batch_id AND scope_id = NEW.scope_id);
+        END;
+        CREATE TRIGGER import_batch_postings_no_update BEFORE UPDATE ON import_batch_postings BEGIN
+            SELECT RAISE(ABORT, 'postings are immutable');
+        END;
+        CREATE TRIGGER import_batch_postings_no_delete BEFORE DELETE ON import_batch_postings BEGIN
+            SELECT RAISE(ABORT, 'postings are immutable');
+        END;
+
+        -- Once a row is posted, or its batch is, its review can no longer change.
+        CREATE TRIGGER import_record_reviews_frozen_update BEFORE UPDATE ON import_record_reviews
+        WHEN OLD.status = 'posted' OR EXISTS (
+            SELECT 1 FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id
+            JOIN import_batch_postings p ON p.batch_id = f.batch_id WHERE r.id = OLD.record_id) BEGIN
+            SELECT RAISE(ABORT, 'posted reviews cannot be changed');
+        END;
+        CREATE TRIGGER import_record_reviews_frozen_insert BEFORE INSERT ON import_record_reviews
+        WHEN EXISTS (
+            SELECT 1 FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id
+            JOIN import_batch_postings p ON p.batch_id = f.batch_id WHERE r.id = NEW.record_id) BEGIN
+            SELECT RAISE(ABORT, 'posted reviews cannot be changed');
+        END;
+        """
+    )
+    _verify_posting_schema(connection)
+
+
+def _verify_posting_schema(connection: sqlite3.Connection) -> None:
+    violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+    if violations:
+        raise RuntimeError(f"migration 6 produced {len(violations)} foreign-key violations")
+
+
+_MIGRATIONS[6] = _migration_6
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

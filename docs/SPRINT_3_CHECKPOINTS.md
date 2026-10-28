@@ -313,3 +313,129 @@ Fault-injection tests in `backend/tests/test_recovery_safety.py` (12 cases, dete
 - The corrected-overlap check compares a corrected row with other rows' *staged* fingerprints, not with their corrections.
 - Validation lists at most 200 rows needing attention (with a count); there is no bulk assignment of one account to many rows.
 - Evidence presence is checked from the audit record. The file's hash is to be re-verified at posting (Increment 6).
+
+## Increment 6 — Atomic transaction posting (2026-10-28, awaiting review)
+
+**Baseline:** `sprint-3` at `ea5ace6`, clean tree, schema 5, 197 backend and 15 frontend tests passing.
+
+**Register discrepancy.** The brief refers to an existing 12-column register. None exists: there is no `GET …/transactions` route and no register UI (plan §4 lists it as missing; it is Increment 7). Posting was implemented in full. The import view shows what was posted (counts, time, transaction IDs). A test checks that a posted row fills the 12 columns in order (a SQL projection over `transactions`), but no register was built.
+
+**Migration 6 (additive; `_migration_6` in `backend/accounting/db.py`), no rebuild:**
+- `transactions.source_record_id` (FK to `import_records`, `ON DELETE RESTRICT`), with a partial UNIQUE index: one transaction per staged row.
+- Triggers on `transactions`:
+  - a sourced transaction's scope must equal its staged row's batch scope;
+  - `source_record_id` and `scope_id` are immutable;
+  - a sourced (posted) transaction cannot be deleted.
+- `import_batch_postings`, one row per posted batch:
+  - columns `batch_id` (PK), `scope_id`, `posted_count` (> 0), `excluded_count` (≥ 0) and `posted_at`;
+  - the row's scope must match the batch;
+  - the row cannot be updated or deleted.
+  - This is the batch's posted state and the idempotency key; `import_batches.status` was not rebuilt.
+- Review triggers: a `posted` review, and any review in a posted batch (including excluded rows), cannot be changed or created.
+- Index `import_records(transaction_date)` for the effective-value duplicate check.
+- The standard verified `pre-v6` backup and fail-closed rollback apply. Existing data is unchanged; no rows are created.
+
+**Posting (`backend/accounting/posting.py`): `POST /scopes/{scope_id}/imports/{batch_id}/post`.** The request has no body. The scope, rows, values, accounts and validation all come from the database.
+
+1. Another scope's batch, or an unknown batch, gets the generic 404. Nothing is written or audited.
+2. `BEGIN IMMEDIATE` takes SQLite's write lock, so concurrent attempts are serialized.
+3. If an `import_batch_postings` row exists, the original result is returned with `already_posted: true` and nothing is written. This covers both retries and concurrent attempts.
+4. Revalidation uses the same gate as `GET …/validation`, recomputed under the lock. If the batch is not ready → 409 `batch_not_ready` with `rows` and `batch_findings`. This covers a failed, unprocessed or still-processing batch, no included rows, any included row with a finding, and an inactive or foreign account.
+5. Evidence is re-verified (below). If verification fails → 409 `evidence_unavailable`, listing the affected rows.
+6. For each included row:
+   - one `transactions` insert, with a final defensive check of account, date, description, direction, amount and currency;
+   - one `transaction_posted` audit event recording scope, batch, source row and account.
+7. Reviews `pending` → `posted`; the `import_batch_postings` row is inserted; the `import_batch_posted` audit event records scope, `posted_count`, `excluded_count` and every transaction ID.
+8. Commit. On any refusal or database error, everything in steps 3–8 is rolled back.
+   - A database error returns 500 `posting_failed` ("Nothing was posted; you can try again.").
+   - After the rollback, a separate best-effort `import_batch_post_rejected` event records the code and row count. It can never accompany posted data.
+
+**Success response:** `{batch_id, scope_id, status: "posted", already_posted, posted_count, excluded_count, posted_at, transaction_ids}`. `GET …/validation` now also returns `posting` (the same summary, or `null`) and the batch finding `already_posted`.
+
+Once posted, `PATCH …/review` returns 409 for every row in the batch, including excluded ones ("This import has been posted, so its rows can no longer be changed."). The database triggers enforce the same rule.
+
+**Evidence verification at posting (`verify_evidence` in `evidence.py`, read-only).** For each source file with included rows:
+- the batch file's document exists, belongs to the batch's scope, and its recorded SHA-256 equals the batch file's SHA-256;
+- the evidence path is derived only from internal IDs (`_SAFE_ID`);
+- a symbolic link or junction at the file or the scope folder is rejected, as is any path that resolves anywhere other than `<root>/<scope>/<document>.evidence`;
+- the file exists and its SHA-256 equals the document's.
+
+The `import_evidence_preserved` audit event is not accepted as proof. Evidence is never repaired, replaced or deleted. Errors name rows only, never paths.
+
+**Duplicate and overlap checks on effective values** (`_effective_overlaps` in `staging.py`, used by record payloads, validation and posting). Matching is exact, with the importer's normalization (whitespace collapsed, case folded, currency upper-cased). Two keys:
+- the statement key: account identifier, date, description, direction, amount, currency;
+- the account key: assigned account, date, description, direction, amount, currency.
+
+A pending row is flagged `overlap_unconfirmed` (unless confirmed) when a non-excluded row or ledger transaction from a **different source document in the same scope** shares a key, **except** when both rows are as imported and share the statement key. That pair is already covered by the importer's `overlap_candidate` flag, so the earlier statement's rows are not newly flagged.
+
+This resolves the Increment 5 limitation. Newly caught:
+- corrections on either side, including two corrected rows in one batch;
+- matches with posted rows or ledger transactions;
+- the same transaction on the same registered account from statements that label the account differently.
+
+Never flagged:
+- rows from the same document, such as identical recurring payments on one statement;
+- rows in another scope (cross-scope copies keep their own confirmation rule);
+- excluded rows.
+
+Performance, measured on a synthetic 200k-row database: SQL first keeps only (date, amount) pairs seen in two or more documents, and exact matching runs only on those.
+
+| Operation | Increment 5 | Increment 6 |
+| --- | --- | --- |
+| Validate a 200k-row batch | 6.3 s | ≈ 7.3 s |
+| One 25-row records page (≈ 600 rows per day) | 3 ms | ≈ 0.2 s |
+| Migration 5→6, including the verified backup | — | 1.3–3 s |
+
+**Transaction mapping** (no tax inferred; staged values never changed):
+
+| Column | Value |
+| --- | --- |
+| `scope_id`, `account_id` | the batch's scope and the review's account |
+| `transaction_date`, `description` | effective values (description trimmed) |
+| `payment_source` | the registered account's name (plan §9) |
+| `original_amount_minor` / `original_amount_kind` / `original_currency` | effective amount, direction and currency |
+| `withdrawal_hst_minor` / `deposit_hst_minor` (register columns 6/7, gross) | the gross amount on the direction's side (debit = withdrawal, credit = deposit), 0 on the other |
+| `withdrawal_ex_hst_minor`, `deposit_ex_hst_minor`, `hst_amount_minor`, `net_amount_minor`, `category_id`, `tax_category` | NULL |
+| `hst_treatment` | `undetermined` |
+| `review_required` | default 1 (categorization and tax are still to be reviewed) |
+| `source_record_id` | the staged row, which links to its review, file, document and evidence |
+
+**UI (`src/posting.ts`, `src/main.tsx`)**
+- **Readiness on open:** opening a batch loads its readiness, so the posted state shows immediately.
+- **Posting:** "Post to ledger" is enabled only after a current "ready" result, and never while a post is in flight. A confirmation gives the row count and the excluded count.
+- **Success:** the batch panel (row badges "Posted") and readiness are reloaded, and the result is shown ("Posted N transactions (M excluded rows not posted)").
+- **Retry:** an already-posted result says no new transactions were created.
+- **Lost response:** reported as "not yet known", followed by an automatic readiness check, never as a failure. Refusals show their message and up to five affected rows, linked to the row.
+- **Posted state:** posted batches show a "POSTED" pill, the posting time and counts, and the transaction IDs. The review form locks.
+- **Stale responses:** results are applied only while the same scope and batch are shown, and switching scope clears all posting state. `request()` keeps a structured error `detail` on the thrown error, and `errorDetailMessage` reads `detail.message`.
+
+**Evidence of testing**
+- `pytest` (project `.venv`, Python 3.14.6): **239 passed** (197 + 37 posting + 5 migration-6), 1 warning (Starlette `httpx`, unchanged).
+- Subsets:
+  - posting + migration 6: 42;
+  - migrations 3–5 + accounts + cross-scope + staged review: 79;
+  - scope API + audit: 21;
+  - backup + recovery + evidence: 59;
+  - runtime/imports/schema/packaging: 38.
+- **Mutation checks** (each reverted after use):
+  - disabling the evidence re-verification fails 7 evidence tests;
+  - disabling the effective-value overlap check fails 4 overlap tests;
+  - removing the already-posted check fails the retry and concurrency tests.
+- **Test updates:**
+  - `test_migration_5.py` now derives the latest version.
+  - `test_migration_4.py` compares the columns that existed before the upgrade, since migration 6 adds `transactions.source_record_id`.
+  - `test_staged_review.py`'s exact validation dict includes `posting: None`.
+- Frontend `npm run test:frontend`: 23/23 (15 + 8 posting). `npm run build` (`tsc -b`) OK. `compileall` clean. `cargo test` 2 passed (no Rust changes).
+- Running `pytest` with the Anaconda interpreter instead of `.venv` fails 3 PDF/packaging tests because `pypdfium2` is not installed there. Use `.venv`.
+- Live database, verified backup, installed app, MSI, packaged executables and `Example` files are unchanged (hashes below).
+
+**Known limitations**
+- **Register:** there is no register view yet (Increment 7). Posted transactions are visible only as counts and IDs on the import, and in the database.
+- **Desktop rendering:** the posting UI has not been rendered in the desktop app (the dev shell would open the live database); check in Increment 9. Frontend tests cover helper logic, not React rendering.
+- **Duplicate matching** is exact on normalized values. Rows from statements without an account identifier are compared only by assigned account. A reworded description or a one-day date shift is not detected (deliberately: no fuzzy rule).
+- **Locking:** posting holds the write lock while it hashes every evidence file of the batch (up to 50 MB per file). Other writes wait, with SQLite's 5 s busy timeout.
+- **Speed:** the records page overlap check is ≈ 0.2 s on very dense data, and validating very large batches is ≈ 15% slower than in Increment 5.
+- **Startup:** migration 6 adds ≈ 1.3–3 s to the first startup of a 200k-row database. Startup timing is still to be measured in installed acceptance (Increment 9).
+- **Not in scope:** void, editing posted transactions and re-opening posted batches.
+
+**Protected files (SHA-256 prefixes, 2026-10-28, unchanged):** live database `88325F6A…` (app-data still holds only `accounting.sqlite3` and `backend.instance.lock`); verified backup `89B234CB…` (Backups folder still holds only `synthetic-acceptance-2026-10-27`); MSI `83D652C8…`; installed backend `77704103…` and desktop `6CB13F9E…`; repo `build\backend\accounting-backend.exe` `77704103…`; `Example` files `A7FE4301…`, `AC7D1612…`, `A8DAC127…`.

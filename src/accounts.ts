@@ -48,6 +48,8 @@ export function applyAccountChange(view: HistoryView<Account>, changed: Account)
 /** A readable message for an API error body; structured validation errors become one plain sentence. */
 export function errorDetailMessage(detail: unknown, status: number): string {
   if (typeof detail === "string" && detail) return detail;
+  const message = (detail as { message?: unknown } | null)?.message;
+  if (typeof message === "string" && message) return message;
   if (status === 422) return "Please check the account name, type and currency.";
   return `Request failed (${status})`;
 }

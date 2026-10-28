@@ -41,7 +41,7 @@ def test_fresh_database_reaches_version_5_with_review_table():
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     migrate(connection)
-    assert db.SCHEMA_VERSION == 5 and versions(connection) == [1, 2, 3, 4, 5]
+    assert db.SCHEMA_VERSION >= 5 and versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     columns = [r[1] for r in connection.execute("PRAGMA table_info(import_record_reviews)")]
     assert {"record_id", "scope_id", "account_id", "transaction_date", "description", "direction", "amount_minor",
             "currency", "overlap_confirmed", "cross_scope_confirmed", "status"} <= set(columns)
@@ -54,8 +54,8 @@ def test_populated_version_4_database_migrates_without_changing_data(tmp_path, m
     tables = ("import_batches", "import_batch_files", "import_records", "source_documents", "bank_accounts", "transactions", "audit_events")
     before = {t: connection.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
     migrate(connection, backup_dir=tmp_path / "backups")
-    assert versions(connection) == [1, 2, 3, 4, 5]
-    assert len(list((tmp_path / "backups").glob("*pre-v5*.json"))) == 1
+    assert versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
+    assert len(list((tmp_path / "backups").glob(f"*pre-v{db.SCHEMA_VERSION}*.json"))) == 1
     assert {t: connection.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables} == before
     assert connection.execute("SELECT COUNT(*) FROM import_record_reviews").fetchone()[0] == 0  # nothing invented
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -101,5 +101,5 @@ def test_recovery_sets_work_on_the_version_5_schema(tmp_path, monkeypatch):
     migrate(connection, backup_dir=tmp_path / "backups")
     connection.close()
     manifest = create_recovery_set(path, tmp_path / "evidence", tmp_path / "sets", "v5")
-    assert manifest["database"]["schema_versions"] == [1, 2, 3, 4, 5]
+    assert manifest["database"]["schema_versions"] == list(range(1, db.SCHEMA_VERSION + 1))
     assert verify_recovery_set(tmp_path / "sets" / manifest["set_name"])["status"] == "verified"
