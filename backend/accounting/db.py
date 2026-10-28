@@ -307,14 +307,30 @@ def _migration_3(connection: sqlite3.Connection) -> None:
     _verify_document_rebuild(connection)
 
 
+def _verify_rebuilt_table(connection: sqlite3.Connection, table: str, version: int) -> None:
+    """Refuse to commit a table rebuild unless the rebuilt table is intact and every reference to or from it holds.
+
+    Only the rebuilt table, its indexes and the tables that reference it can change in a rebuild, so the
+    checks are limited to those (found from the schema). The whole database was already integrity- and
+    foreign-key-checked on its verified pre-migration backup; repeating that per migration on a large database
+    exceeded the desktop shell's 25-second startup deadline.
+    """
+    referencing = [row[0] for row in connection.execute(
+        "SELECT m.name FROM sqlite_master m WHERE m.type = 'table' "
+        "AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name) f WHERE f.\"table\" = ?)", (table,))]
+    violations = []
+    for name in dict.fromkeys([table, *referencing]):
+        violations += connection.execute(f'PRAGMA foreign_key_check("{name}")').fetchall()
+    if violations:
+        raise RuntimeError(f"migration {version} produced {len(violations)} foreign-key violations")
+    integrity = connection.execute(f'PRAGMA integrity_check("{table}")').fetchone()[0]
+    if integrity != "ok":
+        raise RuntimeError(f"migration {version} integrity_check returned {integrity!r}")
+
+
 def _verify_document_rebuild(connection: sqlite3.Connection) -> None:
     """Refuse to commit migration 3 unless references, integrity and scope ownership are all consistent."""
-    violations = connection.execute("PRAGMA foreign_key_check").fetchall()
-    if violations:
-        raise RuntimeError(f"migration 3 produced {len(violations)} foreign-key violations")
-    integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
-    if integrity != "ok":
-        raise RuntimeError(f"migration 3 integrity_check returned {integrity!r}")
+    _verify_rebuilt_table(connection, "source_documents", 3)
     cross_scope = connection.execute(
         "SELECT COUNT(*) FROM import_batch_files f JOIN import_batches b ON b.id = f.batch_id "
         "LEFT JOIN source_documents d ON d.id = f.document_id "
@@ -429,12 +445,7 @@ def _migration_4(connection: sqlite3.Connection) -> None:
 
 def _verify_account_rebuild(connection: sqlite3.Connection) -> None:
     """Refuse to commit migration 4 unless references and integrity are intact."""
-    violations = connection.execute("PRAGMA foreign_key_check").fetchall()
-    if violations:
-        raise RuntimeError(f"migration 4 produced {len(violations)} foreign-key violations")
-    integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
-    if integrity != "ok":
-        raise RuntimeError(f"migration 4 integrity_check returned {integrity!r}")
+    _verify_rebuilt_table(connection, "bank_accounts", 4)
 
 
 _MIGRATIONS[4] = _migration_4
