@@ -21,6 +21,15 @@ from accounting.accounts import (
     list_accounts,
     update_account,
 )
+from accounting.categories import (
+    CategoryError,
+    create_category,
+    deactivate_category,
+    deactivate_rule,
+    list_categories,
+    list_rules,
+    rename_category,
+)
 from accounting.db import connect, migrate
 from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
@@ -142,6 +151,20 @@ class AccountCreate(BaseModel):
     _name = field_validator("name")(_valid_name)
 
 
+def _valid_category_name(value: str) -> str:
+    try:
+        return _valid_name(value)
+    except ValueError:
+        raise ValueError("Enter a category name of 1 to 80 characters.") from None
+
+
+class CategoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+
+    _name = field_validator("name")(_valid_category_name)
+
+
 class AccountUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = None
@@ -184,6 +207,9 @@ class ReviewUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     account_id: str | None = Field(default=None, min_length=1, max_length=100)
+    category_id: str | None = Field(default=None, min_length=1, max_length=100)
+    # Also save an exact vendor rule: this description -> this category (within the row's scope).
+    remember_category: StrictBool = False
     transaction_date: str | None = None
     description: str | None = None
     direction: Literal["debit", "credit"] | None = None
@@ -381,6 +407,64 @@ def get_register(
             return list_transactions(connection, scope_id, page, page_size)
     except RegisterError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _category_error(exc: CategoryError) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@app.get("/scopes/{scope_id}/categories")
+def get_categories(scope_id: str) -> list[dict]:
+    try:
+        with _connection() as connection:
+            return list_categories(connection, scope_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/categories", status_code=201)
+def add_category(scope_id: str, request: CategoryRequest) -> dict:
+    try:
+        with _connection() as connection:
+            return create_category(connection, scope_id, request.name)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.patch("/scopes/{scope_id}/categories/{category_id}")
+def edit_category(scope_id: str, category_id: str, request: CategoryRequest) -> dict:
+    try:
+        with _connection() as connection:
+            return rename_category(connection, scope_id, category_id, request.name)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/categories/{category_id}/deactivate")
+def retire_category(scope_id: str, category_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return deactivate_category(connection, scope_id, category_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.get("/scopes/{scope_id}/vendor-rules")
+def get_vendor_rules(scope_id: str) -> list[dict]:
+    try:
+        with _connection() as connection:
+            return list_rules(connection, scope_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/vendor-rules/{rule_id}/deactivate")
+def retire_vendor_rule(scope_id: str, rule_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return deactivate_rule(connection, scope_id, rule_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
 
 
 @app.get("/scopes/{scope_id}/accounts")

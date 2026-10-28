@@ -1,10 +1,12 @@
 /** Review of staged rows: account assignment, corrections and posting readiness (nothing is posted here). */
+import type { CategoryRef } from "./categories.ts";
 import { postedCounts, type PostingResult } from "./posting.ts";
 
 export type Finding = { code: string; field: string; message: string };
 export type Review = {
   account_id: string | null;
   account_name: string | null;
+  category_id: string | null;
   transaction_date: string | null;
   description: string | null;
   direction: "debit" | "credit" | null;
@@ -32,6 +34,7 @@ export type ReviewedRecord = {
   currency: string | null;
   review: Review;
   effective: Effective;
+  category: CategoryRef;
   findings: Finding[];
   eligible: boolean;
 };
@@ -47,6 +50,8 @@ export type ValidationResult = {
 /** Form values are strings; an empty string means "no correction: use the staged value". */
 export type ReviewForm = {
   account_id: string;
+  /** The row's own category choice ("" = none; a vendor rule may still apply). */
+  category_id: string;
   transaction_date: string;
   description: string;
   direction: "" | "debit" | "credit";
@@ -82,6 +87,7 @@ export function reviewFormFrom(record: ReviewedRecord): ReviewForm {
   const review = record.review;
   return {
     account_id: review.account_id ?? "",
+    category_id: review.category_id ?? "",
     transaction_date: review.transaction_date ?? "",
     description: review.description ?? "",
     direction: review.direction ?? "",
@@ -105,6 +111,7 @@ export function buildReviewPatch(record: ReviewedRecord, form: ReviewForm): Reco
   if (amount === "invalid") throw new Error("Enter the amount as a positive number with up to two decimals.");
   const wanted: Record<string, string | number | null> = {
     account_id: text(form.account_id),
+    category_id: text(form.category_id),
     transaction_date: text(form.transaction_date),
     description: text(form.description),
     direction: form.direction === "" ? null : form.direction,

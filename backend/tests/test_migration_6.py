@@ -44,7 +44,7 @@ def test_fresh_database_reaches_version_6_with_posting_schema():
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     migrate(connection)
-    assert db.SCHEMA_VERSION == 6 and versions(connection) == [1, 2, 3, 4, 5, 6]
+    assert db.SCHEMA_VERSION >= 6 and versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     columns = [r[1] for r in connection.execute("PRAGMA table_info(transactions)")]
     assert "source_record_id" in columns
     assert any(fk[2] == "import_records" and fk[3] == "source_record_id" for fk in connection.execute("PRAGMA foreign_key_list(transactions)"))
@@ -56,11 +56,13 @@ def test_populated_version_5_database_migrates_without_changing_data(tmp_path, m
     connection, path, _, _ = v5_database(tmp_path, monkeypatch)
     tables = ("import_batches", "import_batch_files", "import_records", "import_record_reviews", "source_documents",
               "bank_accounts", "audit_events")
-    before = {t: connection.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
+    columns = {t: [d[0] for d in connection.execute(f"SELECT * FROM {t} LIMIT 0").description] for t in tables}
+    before = {t: [tuple(r) for r in connection.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}
     migrate(connection, backup_dir=tmp_path / "backups")
-    assert versions(connection) == [1, 2, 3, 4, 5, 6]
-    assert len(list((tmp_path / "backups").glob("*pre-v6*.json"))) == 1
-    assert {t: connection.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables} == before
+    assert versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
+    assert len(list((tmp_path / "backups").glob(f"*pre-v{db.SCHEMA_VERSION}*.json"))) == 1
+    # Later migrations may add columns (migration 7: import_record_reviews.category_id); existing values never change.
+    assert {t: [tuple(r[col] for col in columns[t]) for r in connection.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables} == before
     assert connection.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 0
     assert connection.execute("SELECT COUNT(*) FROM import_batch_postings").fetchone()[0] == 0
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -126,5 +128,5 @@ def test_recovery_sets_work_on_the_version_6_schema(tmp_path, monkeypatch):
     connection.commit()
     connection.close()
     manifest = create_recovery_set(path, tmp_path / "evidence", tmp_path / "sets", "v6")
-    assert manifest["database"]["schema_versions"] == [1, 2, 3, 4, 5, 6]
+    assert manifest["database"]["schema_versions"] == list(range(1, db.SCHEMA_VERSION + 1))
     assert verify_recovery_set(tmp_path / "sets" / manifest["set_name"])["status"] == "verified"

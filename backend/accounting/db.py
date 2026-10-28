@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -576,6 +576,73 @@ def _verify_posting_schema(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[6] = _migration_6
+
+
+def _migration_7(connection: sqlite3.Connection) -> None:
+    """Categorization: scope-owned expense categories, a category per staged-row review, exact vendor rules.
+
+    Additive only. ``expense_categories`` gains a case-insensitive ``name_key`` (no code wrote categories before,
+    but any existing rows get their key here). Categories and rules are deactivated, never deleted. A rule maps one
+    normalized description to one category of the same scope; at most one rule per description is active.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        ALTER TABLE expense_categories ADD COLUMN name_key TEXT;
+        ALTER TABLE import_record_reviews ADD COLUMN category_id TEXT REFERENCES expense_categories(id) ON DELETE RESTRICT;
+        CREATE TABLE vendor_rules (
+            id TEXT PRIMARY KEY,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            match_key TEXT NOT NULL CHECK (length(match_key) BETWEEN 1 AND 500),
+            category_id TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            FOREIGN KEY(category_id, scope_id) REFERENCES expense_categories(id, scope_id) ON DELETE RESTRICT
+        );
+        CREATE UNIQUE INDEX vendor_rules_active_key_uq ON vendor_rules(scope_id, match_key) WHERE is_active = 1;
+
+        CREATE TRIGGER expense_categories_no_delete BEFORE DELETE ON expense_categories BEGIN
+            SELECT RAISE(ABORT, 'categories are deactivated, never deleted');
+        END;
+        CREATE TRIGGER expense_categories_scope_immutable BEFORE UPDATE OF scope_id ON expense_categories
+        WHEN NEW.scope_id IS NOT OLD.scope_id BEGIN
+            SELECT RAISE(ABORT, 'category scope is immutable');
+        END;
+        CREATE TRIGGER import_record_reviews_category_scope_insert BEFORE INSERT ON import_record_reviews
+        WHEN NEW.category_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM expense_categories WHERE id = NEW.category_id AND scope_id = NEW.scope_id) BEGIN
+            SELECT RAISE(ABORT, 'review category must belong to the review scope');
+        END;
+        CREATE TRIGGER import_record_reviews_category_scope_update BEFORE UPDATE OF category_id ON import_record_reviews
+        WHEN NEW.category_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM expense_categories WHERE id = NEW.category_id AND scope_id = NEW.scope_id) BEGIN
+            SELECT RAISE(ABORT, 'review category must belong to the review scope');
+        END;
+        CREATE TRIGGER vendor_rules_no_delete BEFORE DELETE ON vendor_rules BEGIN
+            SELECT RAISE(ABORT, 'vendor rules are deactivated, never deleted');
+        END;
+        CREATE TRIGGER vendor_rules_identity_immutable BEFORE UPDATE OF scope_id, match_key ON vendor_rules
+        WHEN NEW.scope_id IS NOT OLD.scope_id OR NEW.match_key IS NOT OLD.match_key BEGIN
+            SELECT RAISE(ABORT, 'a vendor rule keeps its scope and description');
+        END;
+        """
+    )
+    for category_id, name in connection.execute("SELECT id, name FROM expense_categories WHERE name_key IS NULL").fetchall():
+        connection.execute("UPDATE expense_categories SET name_key = ? WHERE id = ?", (account_name_key(name), category_id))
+    connection.execute("CREATE UNIQUE INDEX expense_categories_name_key_uq ON expense_categories(scope_id, name_key)")
+    _verify_categorization_schema(connection)
+
+
+def _verify_categorization_schema(connection: sqlite3.Connection) -> None:
+    # Only these tables changed; a whole-database check would cost the 25 s startup budget on large databases.
+    violations = []
+    for table in ("expense_categories", "import_record_reviews", "vendor_rules"):
+        violations += connection.execute(f'PRAGMA foreign_key_check("{table}")').fetchall()
+    if violations:
+        raise RuntimeError(f"migration 7 produced {len(violations)} foreign-key violations")
+
+
+_MIGRATIONS[7] = _migration_7
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

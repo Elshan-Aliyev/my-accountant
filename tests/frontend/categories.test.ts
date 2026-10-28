@@ -1,0 +1,50 @@
+// Run with: npm run test:frontend  (Node's built-in test runner; no extra dependencies)
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { applyCategoryChange, categoryLabel, validateCategoryName, type Category } from "../../src/categories.ts";
+import { buildReviewPatch, reviewFormFrom, type ReviewedRecord } from "../../src/staging.ts";
+
+function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
+  return {
+    id: "r1", batch_id: "b1", scope_id: "default-personal", transaction_date: "2026-03-01", description: "Synthetic Coffee Shop",
+    debit_minor: 450, credit_minor: null, currency: "CAD",
+    review: { account_id: "a1", account_name: "Synthetic Chequing", category_id: null, transaction_date: null, description: null,
+      direction: null, amount_minor: null, currency: null, overlap_confirmed: false, cross_scope_confirmed: false, status: "pending" },
+    effective: { transaction_date: "2026-03-01", description: "Synthetic Coffee Shop", direction: "debit", amount_minor: 450, currency: "CAD" },
+    category: { id: null, name: null, source: null, rule_id: null },
+    findings: [], eligible: true, ...overrides,
+  };
+}
+
+test("the category shown says where it came from, and nothing reads as categorized when it is not", () => {
+  assert.equal(categoryLabel({ id: "c1", name: "Meals", source: "user", rule_id: null }), "Meals");
+  assert.equal(categoryLabel({ id: "c1", name: "Meals", source: "rule", rule_id: "v1" }), "Meals (vendor rule)");
+  assert.equal(categoryLabel({ id: null, name: null, source: null, rule_id: null }), "Uncategorized");
+});
+
+test("category names follow the same rule as the server", () => {
+  assert.equal(validateCategoryName("  Meals  "), null);
+  assert.equal(validateCategoryName(""), "Enter a category name of 1 to 80 characters.");
+  assert.equal(validateCategoryName("x".repeat(81)), "Enter a category name of 1 to 80 characters.");
+});
+
+test("a changed category lands only in its own scope's list, active ones first", () => {
+  const view = { scopeId: "default-personal", loading: false, items: [
+    { id: "c2", scope_id: "default-personal", name: "Office", is_active: true },
+    { id: "c3", scope_id: "default-personal", name: "Old", is_active: false },
+  ] as Category[] };
+  const added = applyCategoryChange(view, { id: "c1", scope_id: "default-personal", name: "Meals", is_active: true });
+  assert.deepEqual(added.items.map((c) => c.name), ["Meals", "Office", "Old"]);
+  assert.equal(applyCategoryChange(view, { id: "c9", scope_id: "default-business", name: "Equipment", is_active: true }), view);
+});
+
+test("choosing or clearing a category sends only that change; a rule suggestion is not a choice", () => {
+  const ruled = record({ category: { id: "c1", name: "Meals", source: "rule", rule_id: "v1" } });
+  const form = reviewFormFrom(ruled);
+  assert.equal(form.category_id, ""); // the form holds the row's own choice, not the rule's suggestion
+  assert.deepEqual(buildReviewPatch(ruled, form), {});
+  assert.deepEqual(buildReviewPatch(ruled, { ...form, category_id: "c2" }), { category_id: "c2" });
+  const chosen = record({ review: { ...record().review, category_id: "c2" } });
+  assert.deepEqual(buildReviewPatch(chosen, { ...reviewFormFrom(chosen), category_id: "" }), { category_id: null });
+});

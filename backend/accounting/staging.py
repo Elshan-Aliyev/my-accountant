@@ -15,6 +15,7 @@ from datetime import date
 from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
+from accounting.categories import CategoryError, active_rules, match_key, require_active_category, save_rule
 from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 
 # Parser review reasons and what resolves them.
@@ -47,6 +48,7 @@ FINDINGS = {
     "not_a_transaction": ("status", "This row is not a transaction that can be posted. Exclude it."),
     "unknown_review_reason": ("status", "This row has a review flag that cannot be resolved here. Exclude it."),
     "evidence_not_recorded": ("source", "No verified copy of the source file was recorded for this row, so it cannot be posted."),
+    "category_inactive": ("category_id", "The chosen category is inactive. Choose an active category or leave the row uncategorized."),
 }
 BATCH_FINDINGS = {
     "batch_processing": "The import is still being processed.",
@@ -58,6 +60,7 @@ BATCH_FINDINGS = {
 ROW_LIMIT = 200
 POSTED = "This row has already been posted and can no longer be changed."
 INACTIVE = "This account is inactive. Choose an active account."
+REMEMBER_NEEDS = "Choose a category and make sure the row has a description before remembering it."
 PROCESSING = "This import is still being processed."
 BATCH_POSTED = "This import has been posted, so its rows can no longer be changed."
 OVERRIDES = ("transaction_date", "description", "direction", "amount_minor", "currency")
@@ -74,9 +77,11 @@ _ROWS = (
     "v.direction AS o_direction, v.amount_minor AS o_amount, v.currency AS o_currency, "
     "COALESCE(v.overlap_confirmed, 0) AS overlap_confirmed, COALESCE(v.cross_scope_confirmed, 0) AS cross_scope_confirmed, "
     "COALESCE(v.status, 'pending') AS review_status, a.name AS account_name, a.is_active AS account_active, "
-    "a.currency AS account_currency, a.scope_id AS account_scope "
+    "a.currency AS account_currency, a.scope_id AS account_scope, "
+    "v.category_id, cat.name AS category_name, cat.is_active AS category_active "
     "FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id JOIN import_batches b ON b.id = f.batch_id "
     "LEFT JOIN import_record_reviews v ON v.record_id = r.id LEFT JOIN bank_accounts a ON a.id = v.account_id "
+    "LEFT JOIN expense_categories cat ON cat.id = v.category_id AND cat.scope_id = b.scope_id "
 )
 
 
@@ -265,14 +270,27 @@ def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[di
         codes.add("unknown_review_reason")
     if not has_evidence:
         codes.add("evidence_not_recorded")
+    if row["category_id"] and not row["category_active"]:
+        codes.add("category_inactive")
     return [{"code": code, "field": FINDINGS[code][0], "message": FINDINGS[code][1]} for code in sorted(codes)]
 
 
-def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> dict[str, Any]:
+def effective_category(row: sqlite3.Row, rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The row's own category choice, else the active exact vendor rule for its effective description, else none."""
+    if row["category_id"]:
+        return {"id": row["category_id"], "name": row["category_name"], "source": "user", "rule_id": None}
+    rule = rules.get(match_key(_effective(row)["description"]))
+    if rule:
+        return {"id": rule["category_id"], "name": rule["category_name"], "source": "rule", "rule_id": rule["rule_id"]}
+    return {"id": None, "name": None, "source": None, "rule_id": None}
+
+
+def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool, rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
     findings = _findings(row, has_evidence, overlapped)
     return {
+        "category": effective_category(row, rules),
         "review": {
-            "account_id": row["account_id"], "account_name": row["account_name"],
+            "account_id": row["account_id"], "account_name": row["account_name"], "category_id": row["category_id"],
             "transaction_date": row["o_date"], "description": row["o_description"], "direction": row["o_direction"],
             "amount_minor": row["o_amount"], "currency": row["o_currency"],
             "overlap_confirmed": bool(row["overlap_confirmed"]), "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),
@@ -293,7 +311,8 @@ def decorate_records(connection: sqlite3.Connection, scope_id: str, items: list[
         _ROWS + f"WHERE b.scope_id = ? AND r.id IN ({marks})", (scope_id, *[item["id"] for item in items]))}
     evidence = _evidence_recorded(connection, {row["document_id"] for row in rows.values()})
     overlapped = _effective_overlaps(connection, scope_id, list(rows.values()))
-    return [item | _decorate(rows[item["id"]], rows[item["id"]]["document_id"] in evidence, item["id"] in overlapped)
+    rules = active_rules(connection, scope_id)
+    return [item | _decorate(rows[item["id"]], rows[item["id"]]["document_id"] in evidence, item["id"] in overlapped, rules)
             for item in items]
 
 
@@ -364,7 +383,7 @@ def _row(connection: sqlite3.Connection, scope_id: str, record_id: str) -> sqlit
 def review_record(connection: sqlite3.Connection, scope_id: str, record_id: str) -> dict[str, Any]:
     row = _row(connection, scope_id, record_id)
     return _decorate(row, row["document_id"] in _evidence_recorded(connection, {row["document_id"]}),
-                     row["id"] in _effective_overlaps(connection, scope_id, [row]))
+                     row["id"] in _effective_overlaps(connection, scope_id, [row]), active_rules(connection, scope_id))
 
 
 def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, changes: dict[str, Any]) -> dict[str, Any]:
@@ -383,34 +402,47 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
             raise ImportErrorDetail(NOT_FOUND)
         if not account["is_active"]:
             raise ReviewError(INACTIVE)
+    if changes.get("category_id") is not None:
+        try:
+            require_active_category(connection, scope_id, changes["category_id"])
+        except CategoryError as exc:
+            raise (ImportErrorDetail(NOT_FOUND) if exc.status == 404 else ReviewError(str(exc))) from exc
+    remember = bool(changes.get("remember_category"))
     current = {
-        "account_id": row["account_id"], "transaction_date": row["o_date"], "description": row["o_description"],
+        "account_id": row["account_id"], "category_id": row["category_id"], "transaction_date": row["o_date"], "description": row["o_description"],
         "direction": row["o_direction"], "amount_minor": row["o_amount"], "currency": row["o_currency"],
         "overlap_confirmed": bool(row["overlap_confirmed"]), "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),
         "excluded": row["review_status"] == "excluded",
     }
     proposed = current | {key: value for key, value in changes.items() if key in current}
     changed = sorted(key for key in current if proposed[key] != current[key])
-    if not changed:
+    rule_key = match_key(proposed["description"] if proposed["description"] is not None else row["description"])
+    if remember and not (proposed["category_id"] and rule_key):
+        raise ReviewError(REMEMBER_NEEDS)
+    if not changed and not remember:
         return review_record(connection, scope_id, record_id)
-    values = (proposed["account_id"], proposed["transaction_date"], proposed["description"], proposed["direction"],
+    values = (proposed["account_id"], proposed["category_id"], proposed["transaction_date"], proposed["description"], proposed["direction"],
               proposed["amount_minor"], proposed["currency"], int(proposed["overlap_confirmed"]),
               int(proposed["cross_scope_confirmed"]), "excluded" if proposed["excluded"] else "pending")
     try:
         connection.execute(
-            "INSERT INTO import_record_reviews(record_id, scope_id, account_id, transaction_date, description, direction, amount_minor, "
-            "currency, overlap_confirmed, cross_scope_confirmed, status) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(record_id) DO UPDATE SET account_id = excluded.account_id, transaction_date = excluded.transaction_date, "
+            "INSERT INTO import_record_reviews(record_id, scope_id, account_id, category_id, transaction_date, description, direction, "
+            "amount_minor, currency, overlap_confirmed, cross_scope_confirmed, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(record_id) DO UPDATE SET account_id = excluded.account_id, category_id = excluded.category_id, "
+            "transaction_date = excluded.transaction_date, "
             "description = excluded.description, direction = excluded.direction, amount_minor = excluded.amount_minor, "
             "currency = excluded.currency, overlap_confirmed = excluded.overlap_confirmed, "
             "cross_scope_confirmed = excluded.cross_scope_confirmed, status = excluded.status, "
             "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
             (record_id, scope_id, *values))
         # Field names and scope-owned identifiers only; corrected values (dates, amounts, text) are not copied.
-        _audit(connection, "staged_row_reviewed", "import_record", record_id,
-               {"scope_id": scope_id, "batch_id": row["batch_id"], "changed_fields": changed, "account_id": proposed["account_id"],
-                "status": values[-1], "overlap_confirmed": proposed["overlap_confirmed"],
-                "cross_scope_confirmed": proposed["cross_scope_confirmed"]})
+        if changed:
+            _audit(connection, "staged_row_reviewed", "import_record", record_id,
+                   {"scope_id": scope_id, "batch_id": row["batch_id"], "changed_fields": changed, "account_id": proposed["account_id"],
+                    "category_id": proposed["category_id"], "status": values[-1], "overlap_confirmed": proposed["overlap_confirmed"],
+                    "cross_scope_confirmed": proposed["cross_scope_confirmed"]})
+        if remember:
+            save_rule(connection, scope_id, rule_key, proposed["category_id"])
         connection.commit()
     except BaseException:
         connection.rollback()

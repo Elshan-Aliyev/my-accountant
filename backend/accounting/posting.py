@@ -24,7 +24,8 @@ from typing import Any
 from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.evidence import EvidenceError, evidence_root, verify_evidence
 from accounting.imports import _audit, _require_batch
-from accounting.staging import ROW_LIMIT, _ROWS, _effective, _valid_date, posting_summary, validate_batch
+from accounting.categories import active_rules
+from accounting.staging import ROW_LIMIT, _ROWS, _effective, _valid_date, effective_category, posting_summary, validate_batch
 
 POSTING_MESSAGES = {
     "batch_not_ready": "This import is not ready to post. Nothing was posted; resolve the listed rows first.",
@@ -82,7 +83,8 @@ def _postable(row: sqlite3.Row, effective: dict[str, Any], scope_id: str) -> boo
         and (effective["description"] or "").strip()
         and effective["direction"] in ("debit", "credit")
         and isinstance(effective["amount_minor"], int) and effective["amount_minor"] > 0
-        and effective["currency"] in SUPPORTED_CURRENCIES and effective["currency"] == row["account_currency"])
+        and effective["currency"] in SUPPORTED_CURRENCIES and effective["currency"] == row["account_currency"]
+        and (not row["category_id"] or bool(row["category_active"])))
 
 
 def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Path) -> dict[str, Any]:
@@ -92,6 +94,7 @@ def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Pa
     rows = [row for row in connection.execute(_ROWS + "WHERE b.id = ? AND b.scope_id = ? ORDER BY r.rowid", (batch_id, scope_id))
             if row["review_status"] == "pending"]
     _verify_sources(connection, scope_id, rows, root)
+    rules = active_rules(connection, scope_id)
     transaction_ids = []
     for row in rows:
         effective = _effective(row)
@@ -99,15 +102,17 @@ def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Pa
             raise PostingError("batch_not_ready", [{"record_id": row["id"], "source_locator": row["source_locator"], "findings": []}])
         transaction_id = str(uuid.uuid4())
         amount, withdrawal = effective["amount_minor"], effective["direction"] == "debit"
+        category = effective_category(row, rules)  # the row's own choice, else its exact vendor rule; tax stays undetermined
         connection.execute(
-            "INSERT INTO transactions(id, scope_id, account_id, transaction_date, payment_source, description, "
+            "INSERT INTO transactions(id, scope_id, account_id, transaction_date, payment_source, description, category_id, "
             "original_amount_minor, original_currency, original_amount_kind, withdrawal_hst_minor, deposit_hst_minor, "
-            "hst_treatment, source_record_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,'undetermined',?)",
+            "hst_treatment, source_record_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'undetermined',?)",
             (transaction_id, scope_id, row["account_id"], effective["transaction_date"], row["account_name"],
-             effective["description"].strip(), amount, effective["currency"], effective["direction"],
+             effective["description"].strip(), category["id"], amount, effective["currency"], effective["direction"],
              amount if withdrawal else 0, 0 if withdrawal else amount, row["id"]))
         _audit(connection, "transaction_posted", "transaction", transaction_id,
-               {"scope_id": scope_id, "batch_id": batch_id, "source_record_id": row["id"], "account_id": row["account_id"]})
+               {"scope_id": scope_id, "batch_id": batch_id, "source_record_id": row["id"], "account_id": row["account_id"],
+                "category_id": category["id"], "category_source": category["source"], "rule_id": category["rule_id"]})
         transaction_ids.append(transaction_id)
     connection.executemany(
         "UPDATE import_record_reviews SET status = 'posted', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') "

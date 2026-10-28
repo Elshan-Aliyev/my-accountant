@@ -8,6 +8,7 @@ import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDe
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
+import { applyCategoryChange, categoryLabel, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
 import "./styles.css";
@@ -155,6 +156,27 @@ function App() {
       setRegisterView,
     );
   }
+  const [categories, setCategories] = useState<HistoryView<Category>>({ scopeId: "", items: [], loading: false });
+  const [vendorRules, setVendorRules] = useState<HistoryView<VendorRule>>({ scopeId: "", items: [], loading: false });
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [editingCategory, setEditingCategory] = useState<{ id: string; name: string } | null>(null);
+  const [categoryMessage, setCategoryMessage] = useState("");
+  const [categoryBusy, setCategoryBusy] = useState(false);
+  const [rememberCategory, setRememberCategory] = useState(false);
+  const categoriesLoader = useRef<HistoryLoader | null>(null);
+  if (!categoriesLoader.current) {
+    categoriesLoader.current = createHistoryLoader<Category>(
+      (scope, signal) => request<Category[]>(configRef.current, `/scopes/${encodeURIComponent(scope)}/categories`, { signal }),
+      setCategories,
+    );
+  }
+  const rulesLoader = useRef<HistoryLoader | null>(null);
+  if (!rulesLoader.current) {
+    rulesLoader.current = createHistoryLoader<VendorRule>(
+      (scope, signal) => request<VendorRule[]>(configRef.current, `/scopes/${encodeURIComponent(scope)}/vendor-rules`, { signal }),
+      setVendorRules,
+    );
+  }
   const accountsLoader = useRef<HistoryLoader | null>(null);
   if (!accountsLoader.current) {
     // Same stale-response protection as import history: only the current scope's newest list is shown.
@@ -180,7 +202,7 @@ function App() {
       setScopes(scopeRows);
       setScopeId((current) => current || scopeRows[0]?.id || "");
       setServiceOnline(true);
-      await Promise.all([historyLoader.current?.load(), accountsLoader.current?.load()]);
+      await Promise.all([historyLoader.current?.load(), accountsLoader.current?.load(), categoriesLoader.current?.load(), rulesLoader.current?.load()]);
     } catch (reason) {
       setServiceOnline(false);
       if (reason instanceof Error) setBackendConfig((current) => ({ ...current, online: false, error: reason.message }));
@@ -197,6 +219,8 @@ function App() {
     if (scopeId) {
       void historyLoader.current?.switchScope(scopeId);
       void accountsLoader.current?.switchScope(scopeId);
+      void categoriesLoader.current?.switchScope(scopeId);
+      void rulesLoader.current?.switchScope(scopeId);
       void registerLoader.current?.switchScope(scopeId);
     }
   }, [scopeId]);
@@ -252,6 +276,73 @@ function App() {
   };
 
   /** Load the batch panel. Readiness (a whole-batch validation) is only fetched on opening and after posting. */
+  const runCategoryAction = async (action: () => Promise<Category>, done: string) => {
+    setCategoryBusy(true);
+    setCategoryMessage("");
+    try {
+      const changed = await action();
+      // Applied only to the list of the category's own scope (the user may have switched scope meanwhile).
+      setCategories((current) => applyCategoryChange(current, changed));
+      setCategoryMessage(done);
+      void rulesLoader.current?.load();
+      return true;
+    } catch (reason) {
+      setCategoryMessage(reason instanceof Error ? reason.message : "The category could not be saved.");
+      return false;
+    } finally {
+      setCategoryBusy(false);
+    }
+  };
+
+  const addCategory = async () => {
+    const invalid = validateCategoryName(newCategoryName);
+    if (invalid) return setCategoryMessage(invalid);
+    const scope = scopeId;
+    const saved = await runCategoryAction(
+      () => request<Category>(backendConfig, `/scopes/${encodeURIComponent(scope)}/categories`, { method: "POST", body: JSON.stringify({ name: newCategoryName }) }),
+      "Category added.",
+    );
+    if (saved) setNewCategoryName("");
+  };
+
+  const saveCategoryName = async () => {
+    if (!editingCategory) return;
+    const invalid = validateCategoryName(editingCategory.name);
+    if (invalid) return setCategoryMessage(invalid);
+    const { id, name } = editingCategory;
+    const scope = scopeId;
+    const saved = await runCategoryAction(
+      () => request<Category>(backendConfig, `/scopes/${encodeURIComponent(scope)}/categories/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+      "Category renamed.",
+    );
+    if (saved) setEditingCategory(null);
+  };
+
+  const retireCategory = async (item: Category) => {
+    if (!(await ask(`Deactivate the category “${item.name}”? Rows already posted keep it; it can no longer be chosen, and its vendor rules stop applying.`))) return;
+    const scope = scopeId;
+    await runCategoryAction(
+      () => request<Category>(backendConfig, `/scopes/${encodeURIComponent(scope)}/categories/${encodeURIComponent(item.id)}/deactivate`, { method: "POST" }),
+      "Category deactivated.",
+    );
+  };
+
+  const retireRule = async (rule: VendorRule) => {
+    if (!(await ask(`Stop suggesting “${rule.category_name}” for “${rule.match_text}”? Rows you already categorized yourself are not changed.`))) return;
+    const scope = scopeId;
+    setCategoryBusy(true);
+    setCategoryMessage("");
+    try {
+      await request<VendorRule>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules/${encodeURIComponent(rule.id)}/deactivate`, { method: "POST" });
+      setCategoryMessage("Vendor rule stopped.");
+      await rulesLoader.current?.load();
+    } catch (reason) {
+      setCategoryMessage(reason instanceof Error ? reason.message : "The vendor rule could not be changed.");
+    } finally {
+      setCategoryBusy(false);
+    }
+  };
+
   const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig, withReadiness = false) => {
     const token = panelGuard.current.begin();
     const paths = batchPanelPaths(batch, page, filter, withReadiness);
@@ -318,6 +409,7 @@ function App() {
     let patch: Record<string, string | number | boolean | null>;
     try {
       patch = { ...buildReviewPatch(selectedRecord, reviewForm), ...extra };
+      if (rememberCategory && reviewForm.category_id && !("excluded" in extra)) patch.remember_category = true;
     } catch (reason) {
       return setReviewMessage(reason instanceof Error ? reason.message : "Check the entered values.");
     }
@@ -334,6 +426,13 @@ function App() {
       setReviewForm(reviewFormFrom(saved));
       setRecordPage((page) => applyRecordUpdate(page, saved, scope, batch));
       setReviewMessage(saved.eligible ? "Saved. This row is ready." : "Saved. See what still needs attention.");
+      if (patch.remember_category) {
+        setRememberCategory(false);
+        setReviewMessage("Saved. Rows with the same description now use this category unless you choose another.");
+        void rulesLoader.current?.load();
+        const rows = await request<RecordPage>(backendConfig, batchPanelPaths(activeBatch, recordPageNumber, reviewFilter, false).records);
+        if (shown.current.scope === scope && shown.current.batch === batch) setRecordPage(rows);
+      }
       if (validation) await checkReadiness();
     } catch (reason) {
       setReviewMessage(reason instanceof Error ? reason.message : "The row could not be saved.");
@@ -518,6 +617,9 @@ function App() {
     setError("");
     setEditing(null);
     setAccountMessage("");
+    setEditingCategory(null);
+    setCategoryMessage("");
+    setRememberCategory(false);
     setReviewForm(null);
     setReviewMessage("");
     setValidation(null);
@@ -532,6 +634,9 @@ function App() {
   const historyLoading = history.scopeId !== scopeId || history.loading;
   const visibleAccounts = accounts.scopeId === scopeId ? accounts.items : [];
   const accountsLoading = accounts.scopeId !== scopeId || accounts.loading;
+  const visibleCategories = categories.scopeId === scopeId ? categories.items : [];
+  const categoriesLoading = categories.scopeId !== scopeId || categories.loading;
+  const visibleRules = vendorRules.scopeId === scopeId ? vendorRules.items : [];
   // Render-time guard: register rows are only shown for the scope they were loaded for.
   const visibleRegister = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "" };
   const registerMessage = serviceOnline ? registerStatus(visibleRegister) : "Connect to the local service to see transactions.";
@@ -658,6 +763,49 @@ function App() {
           </div>
         </section>
 
+        <section className="accounts-section categories-section">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories</h2></div>
+          </div>
+          <p className="accounts-intro">Choose a category while reviewing a row. "Remember for this description" creates a vendor rule that suggests the same category for rows with exactly the same description. Tax treatment is not set by categories.</p>
+          <div className="account-form">
+            <label>Name<input value={newCategoryName} maxLength={80} placeholder="e.g. Office supplies" onChange={(event) => setNewCategoryName(event.target.value)} disabled={!serviceOnline || categoryBusy} /></label>
+            <button className="primary-button" onClick={() => void addCategory()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add category</button>
+          </div>
+          {categoryMessage && <div className="notice account-notice">{categoryMessage}</div>}
+          <div className="account-list">
+            {visibleCategories.length === 0 ? (
+              <div className="detail-empty">{categoriesLoading && serviceOnline ? "Loading categories…" : "No categories in this scope yet."}</div>
+            ) : visibleCategories.map((item) => (
+              <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
+                {editingCategory?.id === item.id ? (
+                  <>
+                    <input value={editingCategory.name} maxLength={80} aria-label="Category name" onChange={(event) => setEditingCategory({ ...editingCategory, name: event.target.value })} />
+                    <button className="subtle-button" onClick={() => void saveCategoryName()} disabled={categoryBusy}>Save</button>
+                    <button className="subtle-button" onClick={() => setEditingCategory(null)} disabled={categoryBusy}>Cancel</button>
+                  </>
+                ) : (
+                  <>
+                    <span className="account-name"><strong>{item.name}</strong></span>
+                    <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
+                    {item.is_active && <button className="subtle-button" onClick={() => setEditingCategory({ id: item.id, name: item.name })} disabled={categoryBusy}>Rename</button>}
+                    {item.is_active && <button className="subtle-button" onClick={() => void retireCategory(item)} disabled={categoryBusy}>Deactivate</button>}
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="file-list-title">VENDOR RULES <span>{visibleRules.filter((rule) => rule.is_active).length}</span></div>
+          <div className="account-list">
+            {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
+              <div className="account-row" key={rule.id}>
+                <span className="account-name"><strong>“{rule.match_text}”</strong><small>→ {rule.category_name}{rule.category_active ? "" : " (category inactive: rule not applied)"}</small></span>
+                <button className="subtle-button" onClick={() => void retireRule(rule)} disabled={categoryBusy}>Stop applying</button>
+              </div>
+            ))}
+          </div>
+        </section>
+
         {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
 
         <section className="history-section">
@@ -740,7 +888,7 @@ function App() {
                         const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.currency ?? "currency unknown"}`;
                         return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
                           <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
-                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"}</small></span>
+                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)}</small></span>
                           <span className="record-amount">{amount}</span>
                           <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{record.needs_review ? record.review_reasons.map((reason) => reason.replace(/_/g, " ")).join(", ") : "No parser warnings"}</span>
                           <span className={`review-badge ${record.review.status === "excluded" ? "clear-review" : record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
@@ -767,12 +915,21 @@ function App() {
                             {active.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
                             {reviewForm.account_id && !active.some((item) => item.id === reviewForm.account_id) && <option value={reviewForm.account_id}>{selectedRecord.review.account_name ?? "Assigned account"} (inactive)</option>}
                           </select></label>
+                          <label>Category<select value={reviewForm.category_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, category_id: event.target.value })}>
+                            <option value="">{selectedRecord.category.source === "rule" ? `Vendor rule: ${selectedRecord.category.name}` : "Uncategorized"}</option>
+                            {visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                            {reviewForm.category_id && !visibleCategories.some((item) => item.id === reviewForm.category_id && item.is_active) && <option value={reviewForm.category_id}>{selectedRecord.category.name ?? "Chosen category"} (inactive)</option>}
+                          </select></label>
                           <label>Date<input value={reviewForm.transaction_date} placeholder={selectedRecord.transaction_date ?? "YYYY-MM-DD"} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, transaction_date: event.target.value })} /></label>
                           <label>Description<input value={reviewForm.description} placeholder={selectedRecord.description ?? ""} maxLength={500} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, description: event.target.value })} /></label>
                           <label>Direction<select value={reviewForm.direction} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, direction: event.target.value as ReviewForm["direction"] })}><option value="">From file{staged.direction ? ` (${staged.direction})` : ""}</option><option value="debit">Money out (debit)</option><option value="credit">Money in (credit)</option></select></label>
                           <label>Amount<input value={reviewForm.amount} placeholder="0.00" inputMode="decimal" disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, amount: event.target.value })} /></label>
                           <label>Currency<select value={reviewForm.currency} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, currency: event.target.value })}><option value="">From file{selectedRecord.currency ? ` (${selectedRecord.currency})` : ""}</option>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
                         </div>
+                        <label className="remember-category">
+                          <input type="checkbox" checked={rememberCategory} disabled={locked || !reviewForm.category_id} onChange={(event) => setRememberCategory(event.target.checked)} />
+                          Remember for this description (rows with exactly the same description get this category unless you choose another)
+                        </label>
                         <div className="review-actions">
                           <button className="primary-button" onClick={() => void saveReview()} disabled={locked}>Save</button>
                           {needsOverlap && !selectedRecord.review.overlap_confirmed && <button className="subtle-button" onClick={() => void saveReview({ overlap_confirmed: true })} disabled={locked}>Confirm it is a separate transaction</button>}
