@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyAccountChange, errorDetailMessage, validateAccountName, type Account } from "../../src/accounts.ts";
+import { ACCOUNT_INVALID, applyAccountChange, errorDetailMessage, validateAccountName, type Account } from "../../src/accounts.ts";
 import { createHistoryLoader, type HistoryView } from "../../src/historyLoader.ts";
 
 function account(id: string, scope_id: string, overrides: Partial<Account> = {}): Account {
@@ -44,8 +44,8 @@ test("a result for another scope never enters the shown list", () => {
 test("server validation errors are shown as readable text, never raw objects", () => {
   assert.equal(errorDetailMessage("An account with this name already exists in this accounting scope.", 409),
     "An account with this name already exists in this accounting scope.");
-  assert.equal(errorDetailMessage([{ loc: ["body", "currency"], msg: "Input should be 'CAD'", type: "literal_error" }], 422),
-    "Please check the account name, type and currency.");
+  assert.equal(errorDetailMessage([{ loc: ["body", "currency"], msg: "Input should be 'CAD'", type: "literal_error" }], 422,
+    ACCOUNT_INVALID), "Please check the account name, type and currency.");
   assert.equal(errorDetailMessage(undefined, 500), "Request failed (500)");
 });
 

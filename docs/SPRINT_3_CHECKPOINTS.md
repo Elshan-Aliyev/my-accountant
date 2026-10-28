@@ -506,3 +506,70 @@ Each page returned 50 items. Plan: `SEARCH transactions USING COVERING INDEX tra
 - **Features not included:** no filtering, sorting choices, account column or evidence link in the register (all outside this increment's scope). Paging uses offsets, so a post made while the user is paging can shift rows between pages until Refresh.
 - **Payment Source** is the account name at posting time; renaming an account later does not change it. `account_name` (current) is returned but not displayed, to keep the 12 columns exact.
 - **Currency:** amounts show their own currency code, and there is no conversion. Expense categories cannot be assigned yet (Sprint 4), so column 4 reads "Uncategorized" for every posted row.
+
+## Increment 8 — Essential workflow verification and pre-release readiness (2026-10-28, awaiting review)
+
+**Baseline:** `sprint-3` at `f08ebf5`, clean tree, schema 6. No schema change and no backend code change.
+
+**Workflow verified end to end (`backend/tests/test_workflow.py`, 6 tests, real API routes, synthetic statement, disposable database):**
+1. select the Business scope;
+2. register an account;
+3. scan and process a 4-row statement, and check the evidence file's hash;
+4. assign the account to three rows, correct one description, exclude one row;
+5. validate: ready, with 3 ready and 1 excluded;
+6. post: 3 transactions, each staged row once, with the right audit events and no rejection event;
+7. read the register: the 12 columns in order with the stored values, newest first;
+8. retry: same result, `already_posted`, no ledger change;
+9. check that posted reviews are frozen and that the staged rows and evidence bytes are unchanged;
+10. from Personal, the batch, its rows, its validation, its record, the account and the transactions are all 404 or empty.
+
+Further scenarios:
+- an account deactivated after assignment blocks posting until the rows are reassigned;
+- missing evidence blocks posting with a readable reason;
+- an unresolved duplicate of an already-posted row blocks posting until it is excluded;
+- an injected database failure on the second insert leaves no ledger rows and no posting, and a retry then succeeds;
+- an impossible corrected date is refused with the server's own sentence.
+
+No backend defect was found.
+
+**Frontend defects found and fixed** (tests in `tests/frontend/`):
+1. **Unusable validation messages.** Every 422 was shown as "Please check the account name, type and currency.", including review corrections. Also, the review form accepted dates shaped like a date but not real (`2026-02-30`), and amounts above the server's 10^13-cent limit.
+   - Fix: `errorDetailMessage` shows a field validator's own sentence ("Enter the date as YYYY-MM-DD.") and otherwise a neutral "Please check the entered values."; the account form keeps its own message.
+   - Fix: `buildReviewPatch` refuses impossible dates, and `parseAmountInput` refuses amounts over the limit. (`accounts.test.ts`, `posting.test.ts`, `staging.test.ts`)
+2. **Batch-switch race.** The batch panel only checked the scope, so opening batch A and then B quickly could let A's slower answers replace B's rows and readiness.
+   - Fix: a latest-request guard (`src/batchPanel.ts`) covers opening a batch and loading its panel. It is invalidated on a scope switch, and readiness is cleared when another batch opens. (`batchPanel.test.ts`)
+3. **Readiness re-run on every page or filter change** (an Increment 6 regression). Each staged-rows page or filter change ran the whole batch validation (≈ 7 s for a 200k-row batch).
+   - Fix: readiness is now fetched only when a batch is opened, imported, retried or posted, and by "Check readiness" or after a saved review, as in Increment 5. (`batchPanel.test.ts`)
+
+Reviewed and found sound:
+- the scope selector clears all scope data;
+- accounts, history and batch details are reachable;
+- row findings are actionable;
+- posting is disabled unless ready, and its confirmation states included and excluded counts;
+- the success and already-posted messages are clear;
+- the register refreshes after posting, keeps its 12-column order and has no write actions;
+- posted reviews are locked.
+
+**Evidence of testing**
+- `pytest` (project `.venv`): **265 passed** (259 + 6 workflow), 1 warning (Starlette `TestClient`: `httpx` deprecation; dependencies unchanged).
+- Focused subset (workflow, imports, evidence, staged review, posting, register, scope API, cross-scope, backup, recovery): 189 passed.
+- Frontend 35/35 (33 + 2 new tests, 3 extended). `npm run build` (`tsc -b`) OK. `compileall` clean. `cargo test` 2 passed.
+
+**Protected files (SHA-256 prefixes, unchanged):**
+- live database `88325F6A`; app-data holds only `accounting.sqlite3` and `backend.instance.lock`;
+- verified backup `89B234CB`; the Backups folder holds only `synthetic-acceptance-2026-10-27`;
+- MSI `83D652C8`;
+- installed backend `77704103` and desktop `6CB13F9E`; repo backend executable `77704103`;
+- `Example` files `A7FE4301`, `AC7D1612`, `A8DAC127`.
+
+**Before Increment 9 (installed-app acceptance still pending)**
+- **Not yet rendered:** none of the Sprint 3 screens (accounts, review, posting, register) has been rendered in the desktop shell. Frontend tests cover helper logic only.
+- **Startup time:** the live database is schema v2 with ≈ 200k synthetic rows. First startup will run migrations 3–6 behind a verified backup. Startup was 17.75 s against a 25 s deadline before migrations 5–6, which add ≈ 1.5–3 s, so this needs measuring.
+- **Release build:** the app version is still 0.1.0. The release build (MSI only, 0.2.0) is Increment 9 work.
+- **Limits a first-time tester will notice:**
+  - accounts are assigned one row at a time;
+  - categories and HST cannot be set (every posted row is "Uncategorized" / "Undetermined");
+  - there is no void;
+  - the register has no filters;
+  - readiness on very large batches (≈ 200k rows) takes several seconds.
+- **Interpreter:** tests need the project `.venv`; the Anaconda interpreter lacks `pypdfium2`.

@@ -3,9 +3,10 @@ import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
-import { ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
+import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { batchPanelPaths, createLatestGuard } from "./batchPanel";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
 import "./styles.css";
 
@@ -74,7 +75,7 @@ function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? "Selected folder";
 }
 
-async function request<T>(config: BackendConfig, path: string, init?: RequestInit): Promise<T> {
+async function request<T>(config: BackendConfig, path: string, init?: RequestInit, invalidMessage?: string): Promise<T> {
   if (!config.online || !config.base_url || !config.token) throw new Error(config.error ?? "Local accounting service is unavailable.");
   const response = await fetch(`${config.base_url}${path}`, {
     ...init,
@@ -86,7 +87,7 @@ async function request<T>(config: BackendConfig, path: string, init?: RequestIni
     try {
       const body = await response.json();
       detail = body.detail;
-      message = errorDetailMessage(detail, response.status);
+      message = errorDetailMessage(detail, response.status, invalidMessage);
     } catch {
       // Keep the transport message when the response has no JSON body.
     }
@@ -136,6 +137,8 @@ function App() {
   const [postingProblems, setPostingProblems] = useState<ReturnType<typeof problemRows>>([]);
   // What is on screen right now; responses for anything else are dropped.
   const shown = useRef({ scope: "", batch: "" });
+  // Opening batch A and then B: the slower answers for A must not replace the panel for B.
+  const panelGuard = useRef(createLatestGuard());
   const [registerView, setRegisterView] = useState<RegisterView>({ scopeId: "", page: 1, data: null, loading: false, error: "" });
   const registerLoader = useRef<RegisterLoader | null>(null);
   if (!registerLoader.current) {
@@ -213,7 +216,7 @@ function App() {
     if (invalid) return setAccountMessage(invalid);
     const scope = scopeId;
     const saved = await runAccountAction(
-      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts`, { method: "POST", body: JSON.stringify(newAccount) }),
+      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts`, { method: "POST", body: JSON.stringify(newAccount) }, ACCOUNT_INVALID),
       "Account registered.",
     );
     if (saved) setNewAccount({ name: "", account_type: newAccount.account_type, currency: newAccount.currency });
@@ -226,7 +229,7 @@ function App() {
     const { id, name, account_type } = editing;
     const scope = scopeId;
     const saved = await runAccountAction(
-      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name, account_type }) }),
+      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name, account_type }) }, ACCOUNT_INVALID),
       "Account updated.",
     );
     if (saved) setEditing(null);
@@ -241,15 +244,17 @@ function App() {
     );
   };
 
-  const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig) => {
-    const scopePath = `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}`;
+  /** Load the batch panel. Readiness (a whole-batch validation) is only fetched on opening and after posting. */
+  const loadBatchPanel = async (batch: ImportBatch, page: number, filter: string, config: BackendConfig, withReadiness = false) => {
+    const token = panelGuard.current.begin();
+    const paths = batchPanelPaths(batch, page, filter, withReadiness);
     const [documentRows, pageData, overlapRows, readiness] = await Promise.all([
-      request<SourceDocument[]>(config, `${scopePath}/documents`),
-      request<RecordPage>(config, `${scopePath}/records?page=${page}&page_size=25&review_status=${filter}`),
-      request<Overlap[]>(config, `${scopePath}/overlaps`),
-      request<ValidationResult>(config, `${scopePath}/validation`),
+      request<SourceDocument[]>(config, paths.documents),
+      request<RecordPage>(config, paths.records),
+      request<Overlap[]>(config, paths.overlaps),
+      paths.validation ? request<ValidationResult>(config, paths.validation) : Promise.resolve(null),
     ]);
-    if (shown.current.scope !== batch.scope_id) return;
+    if (!panelGuard.current.isCurrent(token) || shown.current.scope !== batch.scope_id) return false;
     setDocuments(documentRows);
     setRecordPage(pageData);
     setRecordPageNumber(page);
@@ -257,9 +262,12 @@ function App() {
     setSelectedRecord(null);
     setReviewForm(null);
     setReviewMessage("");
-    setValidation(readiness);
-    setPostingMessage("");
-    setPostingProblems([]);
+    if (paths.validation) {
+      setValidation(readiness);
+      setPostingMessage("");
+      setPostingProblems([]);
+    }
+    return true;
   };
 
   const postBatch = async () => {
@@ -274,8 +282,7 @@ function App() {
       const result = await request<PostingResult>(backendConfig,
         `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/post`, { method: "POST" });
       if (!resultIsShown(result, shown.current.scope, shown.current.batch)) return;
-      await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig);
-      setPostingMessage(summarizePosting(result));
+      if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(summarizePosting(result));
       void registerLoader.current?.reload();
     } catch (reason) {
       if (!isShown()) return;
@@ -376,7 +383,7 @@ function App() {
       setNotice(`Found ${batch.file_count} files. Parsing supported, non-duplicate documents…`);
       const processed = await request<ImportBatch>(backendConfig, `${scopePath}/${encodeURIComponent(batch.id)}/process`, { method: "POST" });
       setActiveBatch(processed);
-      await loadBatchPanel(processed, 1, reviewFilter, backendConfig);
+      await loadBatchPanel(processed, 1, reviewFilter, backendConfig, true);
       setNotice(`Import finished: ${processed.record_count} staged extraction rows; ${processed.overlap_candidate_count ?? 0} possible overlaps flagged for review. Nothing is posted until you choose “Post to ledger”.`);
       await refresh();
     } catch (reason) {
@@ -388,11 +395,15 @@ function App() {
   };
 
   const openBatch = async (id: string) => {
+    const token = panelGuard.current.begin();
     try {
       const batch = await request<ImportBatch>(backendConfig, `/scopes/${encodeURIComponent(scopeId)}/imports/${encodeURIComponent(id)}`);
+      if (!panelGuard.current.isCurrent(token) || shown.current.scope !== batch.scope_id) return;
       setActiveBatch(batch);
       setReviewFilter("all");
-      await loadBatchPanel(batch, 1, "all", backendConfig);
+      // Cleared until this batch's own readiness arrives, so the previous batch's never shows here.
+      setValidation(null);
+      await loadBatchPanel(batch, 1, "all", backendConfig, true);
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Import details could not be loaded.");
@@ -445,7 +456,7 @@ function App() {
         { method: "POST" },
       );
       setActiveBatch(processed);
-      await loadBatchPanel(processed, 1, reviewFilter, backendConfig);
+      await loadBatchPanel(processed, 1, reviewFilter, backendConfig, true);
       setNotice("Eligible failed files were retried. Review the updated file statuses below.");
       await refresh();
     } catch (reason) {
@@ -457,6 +468,7 @@ function App() {
 
   const changeScope = (nextScope: string) => {
     // Nothing from the previous scope stays on screen; the history loader reloads for the new scope.
+    panelGuard.current.invalidate();
     setScopeId(nextScope);
     setActiveBatch(null);
     setDocuments([]);

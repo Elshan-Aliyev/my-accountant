@@ -55,6 +55,15 @@ export type ReviewForm = {
 };
 export type RecordPageOf<T> = { page: number; page_size: number; total: number; items: T[] };
 
+/** The server's upper limit for a corrected amount, in cents. */
+const MAX_AMOUNT_MINOR = 10 ** 13;
+
+/** A real calendar date written as YYYY-MM-DD (not merely shaped like one, e.g. not 2026-02-30). */
+function isRealDate(value: string): boolean {
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 /** Dollars and cents to whole cents. Returns null for empty input and "invalid" for anything else unusable. */
 export function parseAmountInput(text: string): number | null | "invalid" {
   const cleaned = text.trim().replace(/,/g, "");
@@ -62,7 +71,7 @@ export function parseAmountInput(text: string): number | null | "invalid" {
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned);
   if (!match) return "invalid";
   const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-  return minor > 0 && Number.isSafeInteger(minor) ? minor : "invalid";
+  return minor > 0 && minor <= MAX_AMOUNT_MINOR ? minor : "invalid";
 }
 
 export function formatMinor(minor: number): string {
@@ -88,6 +97,9 @@ export function buildReviewPatch(record: ReviewedRecord, form: ReviewForm): Reco
   const text = (value: string) => (value.trim() === "" ? null : value.trim());
   if (form.transaction_date.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(form.transaction_date.trim())) {
     throw new Error("Enter the date as YYYY-MM-DD.");
+  }
+  if (form.transaction_date.trim() && !isRealDate(form.transaction_date.trim())) {
+    throw new Error("Enter a real date (YYYY-MM-DD); this day does not exist.");
   }
   const amount = parseAmountInput(form.amount);
   if (amount === "invalid") throw new Error("Enter the amount as a positive number with up to two decimals.");

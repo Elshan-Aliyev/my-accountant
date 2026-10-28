@@ -76,5 +76,8 @@ test("a result is applied only while its own scope and batch are on screen", () 
 test("structured error bodies become their message", () => {
   assert.equal(errorDetailMessage({ code: "posting_failed", message: "Posting could not be completed." }, 500), "Posting could not be completed.");
   assert.equal(errorDetailMessage("Plain detail", 409), "Plain detail");
-  assert.equal(errorDetailMessage([{ msg: "bad" }], 422), "Please check the account name, type and currency.");
+  assert.equal(errorDetailMessage([{ msg: "bad" }], 422), "Please check the entered values.");
+  // The server's own sentences from field validators are shown as they are.
+  assert.equal(errorDetailMessage([{ loc: ["body", "transaction_date"], msg: "Value error, Enter the date as YYYY-MM-DD.", type: "value_error" }], 422),
+    "Enter the date as YYYY-MM-DD.");
 });

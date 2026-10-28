@@ -207,6 +207,8 @@ Each increment ends with the full backend suite green; the frontend increments a
 | 11 | **Evidence retention** *(only if approved, §15)*: on first posting from a document, copy the original into `%APPDATA%\…\evidence\{sha256}` (content-addressed, read-only attribute); `source_status` prefers the retained copy. | Copy verified by hash; moving the original leaves evidence `available (retained)` |
 | 12 | **Frontend tests** (Vitest + Testing Library, approval needed for dev dependencies) for the review form, posting blocked states and register column order | — |
 
+**Increment 8 (2026-10-28, awaiting review): workflow verification.** The essential workflow (scope → account → scan → process → evidence → review/correct → validate → post → register, plus retry and cross-scope checks) is covered end to end through the real API in `backend/tests/test_workflow.py`. Three frontend defects were fixed (see checkpoints). Frontend tests stay on Node's built-in runner; Vitest/Testing Library and a Python lock file were not added. Installed-app acceptance remains Increment 9.
+
 ---
 
 ## 9. Proposed API and data-model changes (posting: **migration 6**; migration 3 is cross-scope isolation, 4 financial accounts, 5 staged-row reviews — see §8)

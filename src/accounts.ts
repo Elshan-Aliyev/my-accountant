@@ -45,11 +45,22 @@ export function applyAccountChange(view: HistoryView<Account>, changed: Account)
   return { ...view, items };
 }
 
-/** A readable message for an API error body; structured validation errors become one plain sentence. */
-export function errorDetailMessage(detail: unknown, status: number): string {
+export const ACCOUNT_INVALID = "Please check the account name, type and currency.";
+const VALUE_ERROR = "Value error, ";
+
+/**
+ * A readable message for an API error body. A field validator's own sentence ("Value error, ...") is shown as is;
+ * other structured validation errors become ``invalidMessage``.
+ */
+export function errorDetailMessage(detail: unknown, status: number, invalidMessage = "Please check the entered values."): string {
   if (typeof detail === "string" && detail) return detail;
   const message = (detail as { message?: unknown } | null)?.message;
   if (typeof message === "string" && message) return message;
-  if (status === 422) return "Please check the account name, type and currency.";
+  if (status === 422) {
+    const own = Array.isArray(detail)
+      ? detail.map((item) => (item as { msg?: unknown })?.msg).find((msg) => typeof msg === "string" && msg.startsWith(VALUE_ERROR))
+      : undefined;
+    return typeof own === "string" ? own.slice(VALUE_ERROR.length) : invalidMessage;
+  }
   return `Request failed (${status})`;
 }

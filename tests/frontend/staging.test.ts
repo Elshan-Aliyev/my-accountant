@@ -40,6 +40,14 @@ test("only changed fields are sent; clearing a correction sends null", () => {
   assert.deepEqual(buildReviewPatch(original, { ...form, account_id: "" }), { account_id: null });
   assert.throws(() => buildReviewPatch(original, { ...form, amount: "1.999" }), /amount/i);
   assert.throws(() => buildReviewPatch(original, { ...form, transaction_date: "02/04/2026" }), /YYYY-MM-DD/);
+  // Shaped like a date but not a real one: refused here, as the server would refuse it.
+  for (const impossible of ["2026-02-30", "2026-13-01", "2025-02-29"]) {
+    assert.throws(() => buildReviewPatch(original, { ...form, transaction_date: impossible }), /real date/, impossible);
+  }
+  assert.deepEqual(buildReviewPatch(original, { ...form, transaction_date: "2024-02-29" }), { transaction_date: "2024-02-29" });
+  // Above the server's limit of 10^13 cents.
+  assert.equal(parseAmountInput("100000000000.01"), "invalid");
+  assert.equal(parseAmountInput("100000000000"), 10_000_000_000_000);
 });
 
 test("readiness summary reflects the validation result", () => {
