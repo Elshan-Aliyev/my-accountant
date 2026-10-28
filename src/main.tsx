@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { confirm as nativeConfirm, open } from "@tauri-apps/plugin-dialog";
+import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
@@ -70,6 +71,8 @@ type SourceDocument = {
   sha256: string | null;
   detected_format: string | null;
 };
+
+const ask = (message: string) => confirmAction(message, { inDesktop: isTauri, native: nativeConfirm, browser: (text) => window.confirm(text) });
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? "Selected folder";
@@ -236,7 +239,7 @@ function App() {
   };
 
   const deactivateAccount = async (account: Account) => {
-    if (!window.confirm(`Deactivate “${account.name}”? It stays on record but cannot be used for new transactions.`)) return;
+    if (!(await ask(`Deactivate “${account.name}”? It stays on record but cannot be used for new transactions.`))) return;
     const scope = scopeId;
     await runAccountAction(
       () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(account.id)}/deactivate`, { method: "POST" }),
@@ -272,7 +275,7 @@ function App() {
 
   const postBatch = async () => {
     if (!activeBatch || !validation || !canPost(validation, postingInFlight)) return;
-    if (!window.confirm(confirmPostingText(validation))) return;
+    if (!(await ask(confirmPostingText(validation)))) return;
     const batch = activeBatch;
     const isShown = () => shown.current.scope === batch.scope_id && shown.current.batch === batch.id;
     setPostingInFlight(true);
