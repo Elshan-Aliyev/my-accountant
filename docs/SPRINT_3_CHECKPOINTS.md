@@ -573,3 +573,64 @@ Reviewed and found sound:
   - the register has no filters;
   - readiness on very large batches (≈ 200k rows) takes several seconds.
 - **Interpreter:** tests need the project `.venv`; the Anaconda interpreter lacks `pypdfium2`.
+
+## Increment 9 — Version 0.2.0 MSI and installed-app acceptance (2026-10-28, awaiting review)
+
+**Release:** version 0.2.0 everywhere (package.json/lock, tauri.conf.json, Cargo.toml/lock, pyproject.toml, backend metadata), MSI-only bundle.
+- **Installed MSI:** built from `255c728` with the documented `cmd /c "vcvars64.bat && … npm run tauri build -- --bundles msi"` (exit 0): `src-tauri\target\release\bundle\msi\Accounting Intelligence_0.2.0_x64_en-US.msi`, 37,621,760 bytes, 2026-10-28 18:14:51 UTC, SHA-256 `91E110653B36641CDF54134C10EA0B5A16ADAA12B50700401CEE4F4B9DB87306`.
+- **MSI metadata:** ProductVersion 0.2.0, ProductCode `{E3599578-E0B7-406A-BE77-CEA0158FF7C1}`, UpgradeCode `{67D9E3D9-436E-52A7-8ECC-82D47C4C0AB7}` (same family as 0.1.0).
+- **Contents:** the packaged backend is byte-identical to `build\backend\accounting-backend.exe` (`453B5462…`, passed its self-check). The desktop executable reports 0.2.0 and differs from the target-folder copy only in Tauri's 3-byte bundle marker.
+- **Install:** a normal msiexec upgrade (UAC approved by the user); the installed executables match the MSI.
+- **Earlier builds:** the 0.1.0 MSI and the earlier 0.2.0 builds (`421E2363…`, `B0E96325…`, `BEB132E8…`) were superseded. The 0.1.0 build outputs are archived in `%LOCALAPPDATA%\Accounting Intelligence Release Archive\0.1.0-build-outputs`.
+
+**Defects found by acceptance and fixed (each with tests):**
+
+| Commit | Defect | Fix |
+| --- | --- | --- |
+| `06c0bf4` | Recovery sets failed on the live schema-2 database (`source_documents.scope_id` did not exist yet) | Pre-migration-3 documents take their batch's scope |
+| `da36613` | First start on the 200k-row database took 27.9 s, past the 25 s deadline (migrations 3 and 4 re-checked the whole database) | Post-rebuild checks limited to the rebuilt table and the tables referencing it; the whole database is still checked on the verified backup |
+| `a67fee9` | `window.confirm` returned true without showing anything in the installed WebView2 app | Native confirmation dialog; fails closed |
+| `255c728` | Choosing a folder scanned and processed it immediately | Read-only `POST /scopes/{scope}/imports/preview` (real path, file counts, size, large-folder flag over 100 files; 5,000 stays the hard limit). The scan requires its `preview_token`, which covers scope, path and each file's relative path, size and mtime, and refuses with 409, writing nothing, if anything changed. UI: "Import this folder?" with the path, counts and Start Import / Cancel |
+
+**Incidents (protected-data safety).** Twice, acceptance automation of the Windows folder picker returned the folder the picker opened in, the user's real documents folder in OneDrive, and the app imported it into Business: 2,760 files, 16,360 rows, 94 evidence copies (278.7 MB). Nothing was posted, nothing left the machine, and the originals were only read.
+- **Recovery (both times, user-authorized):** the app was closed normally. The live database was restored with `restore_recovery_set` from the verified pre-0.2.0 recovery set, verified, and atomically replaced. Only the inventoried evidence copies were deleted (first 94 + 2 synthetic, then 94), each re-checked against a manifest first. The app then re-migrated normally.
+- **Prevention:** the picker is no longer automated (the user picks by hand), and imports now need the explicit preview confirmation above.
+
+**Pre-migration recovery set:** `%LOCALAPPDATA%\Accounting Intelligence Backups\pre-0.2.0-upgrade\recovery-pre-0-2-0-upgrade-20261028T091114133889Z`. It was independently verified: database `89b234cb…`, integrity ok, 0 FK violations, schema [1, 2], counts identical to the live database, and 0 evidence entries (the old documents predate evidence preservation).
+
+**Migration and startup (installed app, 25 s target):**
+
+| Start | Time to "connected" |
+| --- | --- |
+| First start migrating v2→v6 | 9.67 s |
+| Re-migration after recovery 1 | 9.18 s |
+| Re-migration after recovery 2 | 11.19 s |
+| Ordinary start (examples) | 4.21 s, 5.66 s, 5.88 s |
+
+Each migration first wrote a verified `pre-v6` backup and ended at schema 6, integrity ok, 0 FK violations, with all 200,014 synthetic rows, 8 documents and 8 batches still in Personal.
+
+**Installed acceptance (synthetic fixture `%LOCALAPPDATA%\Accounting Intelligence Acceptance\synthetic-case-c`: 1 CSV, 4 rows, SHA-256 `36bcce71…`):**
+
+| Case | Result | Evidence |
+| --- | --- | --- |
+| A. Install and launch | PASS | msiexec exit 0; the UI renders; "Local service connected"; one backend (bootloader + child) |
+| B. Accounts and scope isolation | PASS | Personal and Business accounts are each visible only in their own scope; rename works; native dialog: Cancel keeps the account active, Continue deactivates; scope switch clears the lists |
+| C. Import, evidence, duplicates | PASS | The panel shows the exact path and "1 file (1 supported statement file), 290 bytes"; Cancel → "Import cancelled. Nothing was read or saved.", no batch or evidence. Start Import (by the user) → batch `df89b353…` from the fixture path, 1 file, 4 rows, evidence hash = fixture. Rescan → `c07f469e…` duplicate, 0 rows. Personal → `15af473c…` flagged `cross_scope_duplicate` on every row, Business batch unchanged. An extra Personal rescan by hand (`839bbf06…`) was a duplicate with 0 rows |
+| D. Review and validation | PASS | 3 rows assigned "Acceptance Business Operating", one description corrected, Card Fee excluded → "Ready for posting: 3 rows (1 excluded)."; nothing leaks across a scope switch |
+| E. Posting | PASS | Dialog: "Post 3 rows as ledger transactions? 1 excluded row will not be posted."; Cancel posts nothing; Continue posts exactly 3 (`509908f4…`, `f8d81048…`, `717ba12a…`), posting record (3, 1). Reopening shows "Posted: 3 transactions…" with no Post button; posted and excluded reviews are locked |
+| F. Register | PASS | Header is exactly the 12 columns in order; 3 rows with the stored values (the correction shown, gross amounts on the right side, "Uncategorized", "—", "Undetermined"); no excluded row; Refresh works; Previous/Next disabled on one page; no write actions; Personal shows none of it |
+| G. Restart and retention | PASS | Normal close (backend exits); relaunch 5.88 s; accounts, posted batch, exactly 3 transactions and the excluded row persist; no Post button; Personal still isolated |
+
+**Final data state:** schema 6, integrity ok, 0 FK violations, 3 transactions (all from `df89b353…`). The staged values are unchanged (the correction lives only in the review). Two evidence copies exist, both equal to the fixture, and there are no OneDrive batches.
+
+**Tests (from `255c728`):** pytest (`.venv`) 283 passed, 1 warning (Starlette `httpx`, unchanged); frontend 42/42; `npm run build` OK; `compileall` clean; `cargo test` 2 passed.
+
+**Protected items unchanged:** the OneDrive originals (same 2,760 files, sizes and timestamps), the recovery set, the old verified backup `89b234cb…`, the 0.1.0 MSI and the `Example` files.
+
+**Limitations and unverified items**
+- **Not tested:** uninstall retention and WebView2 bootstrap on a machine without WebView2.
+- **Paging:** multi-page paging was not exercised in the installed app (only 3 transactions); it is covered by the automated tests.
+- **Narrow windows:** at about 1,000 px the whole page scrolls horizontally, because the overall layout has a minimum width. The register keeps all 12 columns, but its own scroll area does not engage.
+- **Wording:** saving an excluded row says "See what still needs attention." (cosmetic).
+- **Folder picker:** the Windows picker remembers the last folder per app; with the preview safeguard, a wrong folder is now visible before anything is read.
+- **Version:** the backend executable has no Windows version resource.

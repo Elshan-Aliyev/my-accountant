@@ -209,6 +209,8 @@ Each increment ends with the full backend suite green; the frontend increments a
 
 **Increment 8 (2026-10-28, awaiting review): workflow verification.** The essential workflow (scope → account → scan → process → evidence → review/correct → validate → post → register, plus retry and cross-scope checks) is covered end to end through the real API in `backend/tests/test_workflow.py`. Three frontend defects were fixed (see checkpoints). Frontend tests stay on Node's built-in runner; Vitest/Testing Library and a Python lock file were not added. Installed-app acceptance remains Increment 9.
 
+**Increment 9 (2026-10-28, awaiting review): 0.2.0 MSI and installed acceptance.** MSI-only 0.2.0 built from `255c728` (`91E11065…`) and installed; cases A–G pass in the installed app. Fixes found by acceptance: recovery sets for schema-2 databases, first-start migration within 25 s, native confirmation dialogs, and a read-only import preview with a token-bound Start Import. Two accidental imports of a real folder during automated picker testing were recovered from the verified recovery set (see checkpoints).
+
 ---
 
 ## 9. Proposed API and data-model changes (posting: **migration 6**; migration 3 is cross-scope isolation, 4 financial accounts, 5 staged-row reviews — see §8)
