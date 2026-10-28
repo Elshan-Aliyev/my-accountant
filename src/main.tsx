@@ -8,6 +8,7 @@ import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDe
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
+import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
 import "./styles.css";
 
@@ -135,6 +136,9 @@ function App() {
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewMessage, setReviewMessage] = useState("");
   const [validation, setValidation] = useState<ValidationResult | null>(null);
+  // A chosen folder is only previewed; nothing is read or copied until the user confirms Start Import.
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
+  const [largeFolderAcknowledged, setLargeFolderAcknowledged] = useState(false);
   const [postingInFlight, setPostingInFlight] = useState(false);
   const [postingMessage, setPostingMessage] = useState("");
   const [postingProblems, setPostingProblems] = useState<ReturnType<typeof problemRows>>([]);
@@ -366,23 +370,52 @@ function App() {
         directory: true,
         multiple: false,
       });
-      if (typeof selected === "string") await scanFolder(selected);
+      if (typeof selected === "string") await previewFolder(selected);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not open the folder picker.");
     }
   };
 
-  const scanFolder = async (folder: string) => {
+  const previewFolder = async (folder: string) => {
     if (!scopeId) return;
+    const scope = scopeId;
+    setImportPreview(null);
+    setLargeFolderAcknowledged(false);
     setBusy(true);
-    setError("");
-    setNotice("Scanning selected folder and hashing supported documents…");
+    setNotice("");
     try {
-      const scopePath = `/scopes/${encodeURIComponent(scopeId)}/imports`;
-      const batch = await request<ImportBatch>(backendConfig, `${scopePath}/scan`, {
+      const preview = await request<ImportPreview>(backendConfig, `/scopes/${encodeURIComponent(scope)}/imports/preview`, {
         method: "POST",
         body: JSON.stringify({ selected_folder: folder }),
       });
+      // Shown only if the user is still in the scope it was made for.
+      if (shown.current.scope === scope && preview.scope_id === scope) setImportPreview(preview);
+    } catch (reason) {
+      if (shown.current.scope === scope) setError(reason instanceof Error ? reason.message : "The folder could not be checked.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelImport = () => {
+    setImportPreview(null);
+    setLargeFolderAcknowledged(false);
+    setNotice("Import cancelled. Nothing was read or saved.");
+  };
+
+  const startImport = async () => {
+    const preview = importPreview;
+    if (!preview || !canStartImport(preview, scopeId, busy, largeFolderAcknowledged)) return;
+    setBusy(true);
+    setError("");
+    setNotice("Scanning the confirmed folder and hashing supported documents…");
+    try {
+      const scopePath = `/scopes/${encodeURIComponent(preview.scope_id)}/imports`;
+      const batch = await request<ImportBatch>(backendConfig, `${scopePath}/scan`, {
+        method: "POST",
+        body: JSON.stringify(scanRequestBody(preview)),
+      });
+      setImportPreview(null);
       setNotice(`Found ${batch.file_count} files. Parsing supported, non-duplicate documents…`);
       const processed = await request<ImportBatch>(backendConfig, `${scopePath}/${encodeURIComponent(batch.id)}/process`, { method: "POST" });
       setActiveBatch(processed);
@@ -392,6 +425,7 @@ function App() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The folder could not be imported.");
       setNotice("");
+      setImportPreview(null);
     } finally {
       setBusy(false);
     }
@@ -472,6 +506,8 @@ function App() {
   const changeScope = (nextScope: string) => {
     // Nothing from the previous scope stays on screen; the history loader reloads for the new scope.
     panelGuard.current.invalidate();
+    setImportPreview(null);
+    setLargeFolderAcknowledged(false);
     setScopeId(nextScope);
     setActiveBatch(null);
     setDocuments([]);
@@ -559,11 +595,31 @@ function App() {
           </div>
           <div className="panel-action">
             <button className="primary-button" onClick={() => void chooseFolder()} disabled={busy || !serviceOnline || !selectedScope}>
-              {busy ? <><span className="spinner" /> Importing…</> : <>Choose folder <span>→</span></>}
+              {busy ? <><span className="spinner" /> Working…</> : <>Choose folder <span>→</span></>}
             </button>
             <small>Files remain on this computer.</small>
           </div>
         </section>
+
+        {importPreview && importPreview.scope_id === scopeId && (
+          <section className="import-confirm" aria-label="Confirm import">
+            <span className="eyebrow">CONFIRM IMPORT · {selectedScope?.name?.toUpperCase() ?? "SCOPE"}</span>
+            <h3>Import this folder?</h3>
+            <div className="import-confirm-path"><span>Folder</span><code>{importPreview.folder}</code></div>
+            <p>{describePreview(importPreview)}. Starting the import reads these files and keeps a verified copy of each supported file in this app's evidence storage. Nothing has been read or copied yet.</p>
+            {previewProblem(importPreview) && <div className="notice error">{previewProblem(importPreview)}</div>}
+            {importPreview.large_folder && (
+              <label className="import-confirm-large">
+                <input type="checkbox" checked={largeFolderAcknowledged} onChange={(event) => setLargeFolderAcknowledged(event.target.checked)} />
+                This is a large folder ({importPreview.file_count} files). I checked that it is the folder I meant to import.
+              </label>
+            )}
+            <div className="review-actions">
+              <button className="primary-button" onClick={() => void startImport()} disabled={!canStartImport(importPreview, scopeId, busy, largeFolderAcknowledged)}>Start Import</button>
+              <button className="subtle-button" onClick={cancelImport} disabled={busy}>Cancel</button>
+            </div>
+          </section>
+        )}
 
         <section className="accounts-section">
           <div className="section-heading-row">

@@ -47,7 +47,8 @@ def folder_with(tmp_path, name, files):
 
 
 def import_via_api(client, scope, folder):
-    scanned = client.post(f"/scopes/{scope}/imports/scan", json={"selected_folder": str(folder)})
+    token = client.post(f"/scopes/{scope}/imports/preview", json={"selected_folder": str(folder)}).json()["preview_token"]
+    scanned = client.post(f"/scopes/{scope}/imports/scan", json={"selected_folder": str(folder), "preview_token": token})
     assert scanned.status_code == 200, scanned.text
     processed = client.post(f"/scopes/{scope}/imports/{scanned.json()['id']}/process")
     assert processed.status_code == 200, processed.text
@@ -125,7 +126,9 @@ def test_unknown_scope_is_indistinguishable_from_missing_resource(api, tmp_path)
     client, _ = api
     assert client.get("/scopes/no-such-scope/imports").json() == NOT_FOUND
     assert client.get("/scopes/no-such-scope/imports").status_code == 404
-    response = client.post("/scopes/no-such-scope/imports/scan", json={"selected_folder": str(tmp_path)})
+    response = client.post("/scopes/no-such-scope/imports/scan", json={"selected_folder": str(tmp_path), "preview_token": "0" * 64})
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+    response = client.post("/scopes/no-such-scope/imports/preview", json={"selected_folder": str(tmp_path)})
     assert (response.status_code, response.json()) == (404, NOT_FOUND)
 
 

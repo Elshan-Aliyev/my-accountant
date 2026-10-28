@@ -34,7 +34,8 @@ def import_csv(api, scope, content, name="statement.csv", folder=None):
     target = tmp_path / (folder or f"src-{uuid.uuid4().hex[:8]}")
     target.mkdir()
     (target / name).write_text(content, encoding="utf-8")
-    batch = client.post(f"/scopes/{scope}/imports/scan", json={"selected_folder": str(target)}).json()
+    token = client.post(f"/scopes/{scope}/imports/preview", json={"selected_folder": str(target)}).json()["preview_token"]
+    batch = client.post(f"/scopes/{scope}/imports/scan", json={"selected_folder": str(target), "preview_token": token}).json()
     return client.post(f"/scopes/{scope}/imports/{batch['id']}/process").json()
 
 

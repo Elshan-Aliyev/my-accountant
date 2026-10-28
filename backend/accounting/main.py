@@ -27,12 +27,14 @@ from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
 from accounting.imports import (
     NOT_FOUND,
+    STALE_PREVIEW,
     ImportErrorDetail,
     get_scoped_record,
     import_history,
     list_batch_documents,
     list_batch_records,
     list_overlap_candidates,
+    preview_folder,
     process_scoped_batch,
     recover_interrupted_batches,
     scan_folder,
@@ -109,8 +111,14 @@ app.add_middleware(
 )
 
 
+class PreviewRequest(BaseModel):
+    selected_folder: str = Field(min_length=1, max_length=32767)
+
+
 class ScanRequest(BaseModel):
     selected_folder: str = Field(min_length=1, max_length=32767)
+    # From the preview the user confirmed; the folder and its files must still match it.
+    preview_token: str = Field(pattern="^[0-9a-f]{64}$")
 
 
 AccountType = Literal["chequing", "savings", "credit_card", "cash", "other"]
@@ -323,17 +331,32 @@ def get_batch_overlaps(scope_id: str, batch_id: str) -> list[dict]:
         raise _http_error(exc, 404) from exc
 
 
-@app.post("/scopes/{scope_id}/imports/scan")
-def scan_import(scope_id: str, request: ScanRequest) -> dict:
+@app.post("/scopes/{scope_id}/imports/preview")
+def preview_import(scope_id: str, request: PreviewRequest) -> dict:
+    """What a folder import would read (real path, file counts, size). Reads no file contents and writes nothing."""
     try:
         with _connection() as connection:
-            return scan_folder(connection, request.selected_folder, scope_id)
+            return preview_folder(connection, request.selected_folder, scope_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Selected folder was not found") from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="Selected folder cannot be read") from exc
     except ImportErrorDetail as exc:
         raise _http_error(exc, 400) from exc
+
+
+@app.post("/scopes/{scope_id}/imports/scan")
+def scan_import(scope_id: str, request: ScanRequest) -> dict:
+    """Start an import the user confirmed from its preview. A folder that changed since then is refused (409)."""
+    try:
+        with _connection() as connection:
+            return scan_folder(connection, request.selected_folder, scope_id, request.preview_token)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Selected folder was not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Selected folder cannot be read") from exc
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 409 if str(exc) == STALE_PREVIEW else 400) from exc
 
 
 @app.post("/scopes/{scope_id}/imports/{batch_id}/process")

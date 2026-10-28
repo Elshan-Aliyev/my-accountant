@@ -23,7 +23,8 @@ def import_files(api, scope, files):
     folder.mkdir()
     for name, content in files.items():
         (folder / name).write_text(content, encoding="utf-8")
-    batch = client.post(f"/scopes/{scope}/imports/scan", json={"selected_folder": str(folder)}).json()
+    token = client.post(f"/scopes/{scope}/imports/preview", json={"selected_folder": str(folder)}).json()["preview_token"]
+    batch = client.post(f"/scopes/{scope}/imports/scan", json={"selected_folder": str(folder), "preview_token": token}).json()
     return client.post(f"/scopes/{scope}/imports/{batch['id']}/process").json()
 
 

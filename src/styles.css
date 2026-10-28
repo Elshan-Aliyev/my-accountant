@@ -77,6 +77,12 @@ h1 { font: 700 30px 'Segoe UI', sans-serif; letter-spacing: -1px; margin-top: 8p
 .notice.error { color: #9b4f3f; background: #fff0eb; }
 .history-section { margin-top: 31px; }
 .accounts-section { margin-top: 26px; background: white; border: 1px solid #e1e8e2; border-radius: 10px; padding: 20px 24px; }
+.import-confirm { margin-top: 18px; background: #fffaf0; border: 1px solid #ecd9a8; border-radius: 10px; padding: 18px 24px; }
+.import-confirm h3 { margin: 4px 0 10px; }
+.import-confirm p { color: #4e5d53; font-size: 11px; }
+.import-confirm-path { display: flex; gap: 10px; align-items: baseline; font-size: 11px; }
+.import-confirm-path code { font-size: 12px; font-weight: 700; word-break: break-all; color: #26332b; }
+.import-confirm-large { display: flex; gap: 8px; align-items: center; font-size: 11px; color: #8b5a2b; margin: 6px 0 10px; }
 .register-section { margin-top: 26px; background: white; border: 1px solid #e1e8e2; border-radius: 10px; padding: 20px 24px; }
 a.nav-item { text-decoration: none; }
 .register-scroll { overflow-x: auto; max-width: 100%; border: 1px solid #e1e8e2; border-radius: 6px; }

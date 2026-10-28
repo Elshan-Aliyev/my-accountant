@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -26,6 +27,9 @@ MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_ZIP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 MAX_ZIP_ENTRIES = 5000
 MAX_FILES_PER_SCAN = 5000
+# Above this many files the import preview asks for an extra acknowledgement before Start Import.
+LARGE_FOLDER_FILES = 100
+STALE_PREVIEW = "The folder changed after it was previewed. Review it again before importing."
 MAX_ROWS_PER_SHEET = 100_000
 
 _DATE_RE = re.compile(
@@ -531,12 +535,57 @@ def _record_scan_failure(connection: sqlite3.Connection, scope_id: str, reason_c
     connection.commit()
 
 
-def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> dict[str, Any]:
+def _resolve_folder(folder: str) -> Path:
+    root = Path(folder).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise ImportErrorDetail("Select an existing folder")
+    return root
+
+
+def _discover(root: Path) -> list[Path]:
+    """Every file under ``root``, without entering linked directories. Raises when there are too many."""
+    candidates: list[Path] = []
+    for current, directories, files in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        directories[:] = [name for name in directories if not _is_directory_link(current_path / name)]
+        for filename in files:
+            candidates.append(current_path / filename)
+            if len(candidates) > MAX_FILES_PER_SCAN:
+                raise ImportErrorDetail(f"Folder contains more than {MAX_FILES_PER_SCAN} files")
+    return sorted(candidates, key=lambda item: str(item).casefold())
+
+
+def _inventory(scope_id: str, root: Path, candidates: list[Path]) -> tuple[str, int]:
+    """(token, total bytes). The token binds a confirmation to this scope, this real folder and these exact files."""
+    entries, total = [], 0
+    for path in candidates:
+        try:
+            info = path.stat(follow_symlinks=False)
+            entries.append([path.relative_to(root).as_posix(), info.st_size, info.st_mtime_ns, path.is_symlink()])
+            total += info.st_size
+        except OSError:
+            entries.append([path.relative_to(root).as_posix(), None, None, None])
+    token = hashlib.sha256(json.dumps([scope_id, str(root), entries], separators=(",", ":")).encode("utf-8")).hexdigest()
+    return token, total
+
+
+def preview_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> dict[str, Any]:
+    """What importing ``folder`` would read, without reading file contents or writing anything (Cancel leaves no trace)."""
+    require_scope(connection, scope_id)
+    root = _resolve_folder(folder)
+    candidates = _discover(root)
+    token, total = _inventory(scope_id, root, candidates)
+    supported = sum(1 for path in candidates if path.suffix.lower() in SUPPORTED and not path.is_symlink())
+    return {"scope_id": scope_id, "folder": str(root), "file_count": len(candidates), "supported_count": supported,
+            "total_bytes": total, "large_folder": len(candidates) > LARGE_FOLDER_FILES, "preview_token": token}
+
+
+def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str, preview_token: str | None = None) -> dict[str, Any]:
+    """Scan a folder into a new batch. With ``preview_token`` (always, from the API) the folder and its files must
+    still be exactly what the user confirmed; otherwise nothing is written."""
     require_scope(connection, scope_id)
     try:
-        root = Path(folder).expanduser().resolve(strict=True)
-        if not root.is_dir():
-            raise ImportErrorDetail("Select an existing folder")
+        root = _resolve_folder(folder)
     except FileNotFoundError:
         _record_scan_failure(connection, scope_id, "folder_not_found")
         raise
@@ -546,6 +595,13 @@ def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> d
     except ImportErrorDetail:
         _record_scan_failure(connection, scope_id, "not_a_folder")
         raise
+    try:
+        candidates = _discover(root)
+    except ImportErrorDetail:
+        _record_scan_failure(connection, scope_id, "too_many_files")
+        raise
+    if preview_token is not None and not hmac.compare_digest(_inventory(scope_id, root, candidates)[0], preview_token):
+        raise ImportErrorDetail(STALE_PREVIEW)
     batch_id = _id()
     status_counts: dict[str, int] = {}
     issue_codes: dict[str, int] = {}
@@ -564,17 +620,7 @@ def scan_folder(connection: sqlite3.Connection, folder: str, scope_id: str) -> d
 
     try:
         connection.execute("INSERT INTO import_batches(id, scope_id, selected_folder) VALUES (?, ?, ?)", (batch_id, scope_id, str(root)))
-        candidates: list[Path] = []
-        for current, directories, files in os.walk(root, followlinks=False):
-            current_path = Path(current)
-            directories[:] = [name for name in directories if not _is_directory_link(current_path / name)]
-            for filename in files:
-                candidates.append(current_path / filename)
-                if len(candidates) > MAX_FILES_PER_SCAN:
-                    connection.rollback()
-                    _record_scan_failure(connection, scope_id, "too_many_files")
-                    raise ImportErrorDetail(f"Folder contains more than {MAX_FILES_PER_SCAN} files")
-        for path in sorted(candidates, key=lambda item: str(item).casefold()):
+        for path in candidates:
             relative = path.relative_to(root).as_posix()
             file_id = _id()
             if path.is_symlink():
