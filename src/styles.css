@@ -77,6 +77,14 @@ h1 { font: 700 30px 'Segoe UI', sans-serif; letter-spacing: -1px; margin-top: 8p
 .notice.error { color: #9b4f3f; background: #fff0eb; }
 .history-section { margin-top: 31px; }
 .accounts-section { margin-top: 26px; background: white; border: 1px solid #e1e8e2; border-radius: 10px; padding: 20px 24px; }
+.register-section { margin-top: 26px; background: white; border: 1px solid #e1e8e2; border-radius: 10px; padding: 20px 24px; }
+a.nav-item { text-decoration: none; }
+.register-scroll { overflow-x: auto; max-width: 100%; border: 1px solid #e1e8e2; border-radius: 6px; }
+.register-table { border-collapse: collapse; width: 100%; min-width: 1180px; font-size: 10px; }
+.register-table th { position: sticky; top: 0; background: #f4f7f5; color: #4e5d53; text-align: left; font-weight: 700; padding: 7px 8px; border-bottom: 1px solid #e1e8e2; white-space: nowrap; }
+.register-table td { padding: 6px 8px; border-bottom: 1px solid #eef2ef; color: #26332b; vertical-align: top; }
+.register-table td.amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.register-error { color: #9b4f3f; }
 .accounts-intro { margin: 0 0 14px; color: var(--muted); font-size: 11px; }
 .account-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .account-form label { display: grid; gap: 4px; color: var(--muted); font-size: 10px; font-weight: 600; }

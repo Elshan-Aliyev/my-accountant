@@ -439,3 +439,70 @@ Performance, measured on a synthetic 200k-row database: SQL first keeps only (da
 - **Not in scope:** void, editing posted transactions and re-opening posted batches.
 
 **Protected files (SHA-256 prefixes, 2026-10-28, unchanged):** live database `88325F6A…` (app-data still holds only `accounting.sqlite3` and `backend.instance.lock`); verified backup `89B234CB…` (Backups folder still holds only `synthetic-acceptance-2026-10-27`); MSI `83D652C8…`; installed backend `77704103…` and desktop `6CB13F9E…`; repo `build\backend\accounting-backend.exe` `77704103…`; `Example` files `A7FE4301…`, `AC7D1612…`, `A8DAC127…`.
+
+## Increment 7 — Read-only 12-column transaction register (2026-10-28, awaiting review)
+
+**Baseline:** `sprint-3` at `c43f4ff`, clean tree, schema 6. No migration in this increment, and the posting algorithm is unchanged.
+
+**API (`backend/accounting/register.py`, route in `main.py`).** `GET /scopes/{scope_id}/transactions?page=1&page_size=50` is read-only and uses the existing bearer-token dependency. The route accepts no other method (405).
+- **Paging:** `page` ≥ 1; `page_size` 1–200, default 50. Anything else → 422.
+- **Unknown scope:** 404 `{"detail": "Scope not found"}`.
+- **Response:** `{scope_id, columns, page, page_size, total, items}`.
+  - `columns` holds the 12 labels in order.
+  - Each item is `{id, cells[12], currency, account_id, account_name, source_record_id}`.
+  - Amounts are integer cents in the row's `original_currency`. NULL stays `null`.
+- **Data:** only rows in `transactions` with `scope_id` equal to the path scope. Staged, excluded and unposted rows are never ledger rows. Reads write nothing.
+- **Order:** `transaction_date DESC, rowid DESC` (newest date, then most recently posted), so equal dates have a fixed order.
+- **Query:** the page's rowids are chosen on the existing `(scope_id, transaction_date)` index (a covering index scan, since index entries carry the rowid), so only the requested rows are read. `total` is a covering-index `COUNT(*)`.
+
+**The 12-column mapping** (stored values only; nothing is computed):
+
+| # | Column | Source | Shown when NULL |
+| --- | --- | --- | --- |
+| 1 | Date | `transaction_date` | — |
+| 2 | Payment Source | `payment_source` (account name at posting) | — |
+| 3 | Description | `description` | — |
+| 4 | Expense Category | `expense_categories.name` via `(category_id, scope_id)` | Uncategorized |
+| 5 | Tax category | `tax_category` | — |
+| 6 / 7 | Withdrawal (HST) / Deposit (HST) | `withdrawal_hst_minor` / `deposit_hst_minor` (gross) | — |
+| 8 / 9 | Withdrawal (-HST) / Deposit (-HST) | `withdrawal_ex_hst_minor` / `deposit_ex_hst_minor` | — |
+| 10 | HST Amount $ | `hst_amount_minor` | — |
+| 11 | HST | `hst_treatment` (Undetermined / Included / Additional / Exempt / Zero-rated) | — |
+| 12 | Net Amount | `net_amount_minor` | — |
+
+Amounts are formatted from integer cents without floating point, as `700.00 CAD`, with "−" for negatives. Every posted row today has category, tax category, the ex-HST pair, HST amount and net amount NULL, and HST `undetermined`. These display as "Uncategorized", "—" and "Undetermined", never 0.
+
+**Frontend (`src/register.ts`, `src/main.tsx`)**
+- **Layout:** a "Transaction register" sidebar link (an anchor) leads to a new section below import history; the rest of the layout is unchanged. The section has a contained horizontal-scroll region holding the 12-column table in the exact order, plus Previous/Next paging, Refresh, and loading, empty and readable error states.
+- **Scope switching:** `createRegisterLoader` follows the history loader's pattern. Switching scope immediately shows an empty loading view on page 1 and cancels the old request. Only the newest request for the selected scope is shown, and a response whose `scope_id` differs from the selected scope is dropped. The register is also only rendered when its `scopeId` equals the selected scope.
+- **After posting:** a successful post reloads the register.
+- **Read-only:** the loader exposes only `switchScope`, `goTo` and `reload` (GET). There are no edit, delete, void, account or posting actions.
+
+**Performance** (disposable synthetic database with 200,000 transactions: 180,000 Personal, 20,000 Business; via the API, median of 5):
+
+| Page | Time |
+| --- | --- |
+| First page | 25.5 ms |
+| Middle page (1,800) | 30.0 ms |
+| Last page (3,600) | 37.6 ms |
+
+Each page returned 50 items. Plan: `SEARCH transactions USING COVERING INDEX transactions_scope_date_idx (scope_id=?)`, rowid lookups for the 50 rows, and the final sort on those 50 only. No new index was needed.
+
+**Evidence of testing**
+- `pytest` (project `.venv`): **259 passed** (239 + 20 register), 1 warning (Starlette `httpx`, unchanged).
+  - Focused subset (register, posting, migration 6, scope API, backup, recovery, evidence): 129 passed.
+  - Mutation checks (each reverted): ordering by UUID instead of rowid fails the stable-paging test, and dropping the scope filter fails the isolation test.
+- Frontend 33/33 (23 + 10 register). `npm run build` (`tsc -b`) OK. `compileall` clean. `cargo test` 2 passed.
+
+**Protected files (SHA-256 prefixes, unchanged):**
+- live database `88325F6A`; app-data holds only `accounting.sqlite3` and `backend.instance.lock`;
+- verified backup `89B234CB`; the Backups folder holds only `synthetic-acceptance-2026-10-27`;
+- MSI `83D652C8`;
+- installed backend `77704103` and desktop `6CB13F9E`; repo backend executable `77704103`;
+- `Example` files `A7FE4301`, `AC7D1612`, `A8DAC127`.
+
+**Known limitations**
+- **Desktop rendering:** the register has not been rendered in the desktop app (the dev shell would open the live database); check in Increment 9. Frontend tests cover mapping, paging and the loader, not React rendering.
+- **Features not included:** no filtering, sorting choices, account column or evidence link in the register (all outside this increment's scope). Paging uses offsets, so a post made while the user is paging can shift rows between pages until Refresh.
+- **Payment Source** is the account name at posting time; renaming an account later does not change it. `account_name` (current) is returned but not displayed, to keep the 12 columns exact.
+- **Currency:** amounts show their own currency code, and there is no conversion. Expense categories cannot be assigned yet (Sprint 4), so column 4 reads "Uncategorized" for every posted row.

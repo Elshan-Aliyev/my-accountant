@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
 import "./styles.css";
 
@@ -135,6 +136,15 @@ function App() {
   const [postingProblems, setPostingProblems] = useState<ReturnType<typeof problemRows>>([]);
   // What is on screen right now; responses for anything else are dropped.
   const shown = useRef({ scope: "", batch: "" });
+  const [registerView, setRegisterView] = useState<RegisterView>({ scopeId: "", page: 1, data: null, loading: false, error: "" });
+  const registerLoader = useRef<RegisterLoader | null>(null);
+  if (!registerLoader.current) {
+    // Read-only: GET requests only. Late answers for another scope or an older page are dropped.
+    registerLoader.current = createRegisterLoader(
+      (scope, page, signal) => request<RegisterPage>(configRef.current, registerPath(scope, page, REGISTER_PAGE_SIZE), { signal }),
+      setRegisterView,
+    );
+  }
   const accountsLoader = useRef<HistoryLoader | null>(null);
   if (!accountsLoader.current) {
     // Same stale-response protection as import history: only the current scope's newest list is shown.
@@ -177,6 +187,7 @@ function App() {
     if (scopeId) {
       void historyLoader.current?.switchScope(scopeId);
       void accountsLoader.current?.switchScope(scopeId);
+      void registerLoader.current?.switchScope(scopeId);
     }
   }, [scopeId]);
 
@@ -265,6 +276,7 @@ function App() {
       if (!resultIsShown(result, shown.current.scope, shown.current.batch)) return;
       await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig);
       setPostingMessage(summarizePosting(result));
+      void registerLoader.current?.reload();
     } catch (reason) {
       if (!isShown()) return;
       setPostingMessage(postingFailureMessage(reason));
@@ -469,6 +481,10 @@ function App() {
   const historyLoading = history.scopeId !== scopeId || history.loading;
   const visibleAccounts = accounts.scopeId === scopeId ? accounts.items : [];
   const accountsLoading = accounts.scopeId !== scopeId || accounts.loading;
+  // Render-time guard: register rows are only shown for the scope they were loaded for.
+  const visibleRegister = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "" };
+  const registerMessage = serviceOnline ? registerStatus(visibleRegister) : "Connect to the local service to see transactions.";
+  const registerPages = pageCount(visibleRegister.data?.total ?? 0, REGISTER_PAGE_SIZE);
 
   return (
     <div className="app-shell">
@@ -481,6 +497,7 @@ function App() {
         <div className="sidebar-rule" />
         <div className="nav-label">WORKSPACE</div>
         <div className="nav-item active"><span className="nav-icon">↥</span> Statement imports</div>
+        <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
         <div className="sidebar-bottom">
           <span className={`service-dot ${serviceOnline ? "online" : ""}`} />
           <span>{serviceOnline ? "Local service connected" : "Local service offline"}</span>
@@ -700,6 +717,28 @@ function App() {
               ) : <div className="detail-empty detail-placeholder">Select an import to view its document status and extraction summary.</div>}
             </div>
           </div>
+        </section>
+
+        <section className="register-section" id="transaction-register">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER</span><h2>Transaction register</h2></div>
+            <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
+          </div>
+          <p className="accounts-intro">Read-only. Posted transactions, newest first, exactly as stored. “—” means the value has not been established; HST is never estimated.</p>
+          {registerMessage && <div className={`detail-empty ${visibleRegister.error ? "register-error" : ""}`}>{registerMessage}</div>}
+          {!!visibleRegister.data?.items.length && (
+            <div className="register-scroll" role="region" aria-label="Transaction register" tabIndex={0}>
+              <table className="register-table">
+                <thead><tr>{REGISTER_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                <tbody>
+                  {visibleRegister.data.items.map((item) => (
+                    <tr key={item.id}>{toRegisterRow(item).map((cell, index) => <td key={index} className={index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}</tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
         </section>
 
         <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>

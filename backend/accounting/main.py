@@ -23,6 +23,7 @@ from accounting.accounts import (
 )
 from accounting.db import connect, migrate
 from accounting.posting import PostingError, post_batch
+from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
 from accounting.imports import (
     NOT_FOUND,
@@ -343,6 +344,20 @@ def process_import(scope_id: str, batch_id: str) -> dict:
             return process_scoped_batch(connection, scope_id, batch_id, evidence_directory(database_path()))
     except ImportErrorDetail as exc:
         raise _http_error(exc, 409) from exc
+
+
+@app.get("/scopes/{scope_id}/transactions")
+def get_register(
+    scope_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE),
+) -> dict:
+    """Read-only 12-column register of the scope's posted transactions, newest first."""
+    try:
+        with _connection() as connection:
+            return list_transactions(connection, scope_id, page, page_size)
+    except RegisterError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/scopes/{scope_id}/accounts")
