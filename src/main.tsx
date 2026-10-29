@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { confirm as nativeConfirm, open } from "@tauri-apps/plugin-dialog";
+import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
 import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
@@ -169,6 +170,12 @@ function App() {
       setSummaryView,
     );
   }
+  const [exportRange, setExportRange] = useState<DateRange>({ from: "", to: "" });
+  const [exportPreview, setExportPreview] = useState<{ key: string; data: ExportPreview | null; error: string }>({ key: "", data: null, error: "" });
+  const [exportChosenCurrency, setExportChosenCurrency] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportMessage, setExportMessage] = useState("");
+  const exportPreviewRequest = useRef(0);
   const [transferView, setTransferView] = useState<TransferView>({ scopeId: "", data: null, loading: false, error: "" });
   const [transferBusy, setTransferBusy] = useState(false);
   const [transferMessage, setTransferMessage] = useState("");
@@ -263,6 +270,9 @@ function App() {
       void summaryLoader.current?.switchScope(scopeId);
       setTransferMessage("");
       void transferLoader.current?.switchScope(scopeId);
+      setExportRange({ from: "", to: "" });
+      setExportChosenCurrency("");
+      setExportMessage("");
     }
   }, [scopeId]);
 
@@ -580,6 +590,46 @@ function App() {
     }
   };
 
+  // What an export of the current selection would hold; only the newest answer for the shown scope and range is kept.
+  const exportKey = `${scopeId}|${exportRange.from}|${exportRange.to}`;
+  useEffect(() => {
+    if (!scopeId || !serviceOnline || rangeProblem(exportRange)) return;
+    const ticket = ++exportPreviewRequest.current;
+    const key = exportKey;
+    request<ExportPreview>(backendConfig, exportPreviewPath(scopeId, exportRange))
+      .then((data) => { if (ticket === exportPreviewRequest.current) setExportPreview({ key, data, error: "" }); })
+      .catch((reason) => { if (ticket === exportPreviewRequest.current) setExportPreview({ key, data: null, error: reason instanceof Error ? reason.message : "Request failed." }); });
+  }, [exportKey, serviceOnline, backendConfig, registerView.data?.total]);
+
+  const exportCsv = async () => {
+    setExportMessage("");
+    if (!isTauri()) {
+      setExportMessage("Saving an export file is available in the Windows desktop app.");
+      return;
+    }
+    const scope = scopeId;
+    const currency = exportCurrency(visibleExportPreview, exportChosenCurrency);
+    if (!currency) return;
+    setExportBusy(true);
+    try {
+      const path = await save({
+        title: "Export the posted register as CSV",
+        defaultPath: defaultFileName(selectedScope?.name ?? scope, currency, exportRange),
+        filters: [{ name: "CSV (comma-separated values)", extensions: ["csv"] }],
+      });
+      if (typeof path !== "string") {
+        if (scope === shown.current.scope) setExportMessage("Export cancelled; nothing was written.");
+        return;
+      }
+      const result = await request<ExportResult>(backendConfig, exportPath(scope), { method: "POST", body: exportBody(path, exportRange, currency) });
+      if (scope === shown.current.scope) setExportMessage(resultText(result));
+    } catch (reason) {
+      if (scope === shown.current.scope) setExportMessage(reason instanceof Error ? reason.message : "The export could not be written.");
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
   const chooseFolder = async () => {
     setError("");
     if (!isTauri()) {
@@ -770,6 +820,9 @@ function App() {
   const registerPages = pageCount(visibleRegister.data?.total ?? 0, REGISTER_PAGE_SIZE);
   const visibleSummary = summaryView.scopeId === scopeId ? summaryView : { scopeId, range: { from: "", to: "" }, data: null, loading: true, error: "" };
   const summaryRangeProblem = rangeProblem(summaryRange);
+  const exportRangeProblem = rangeProblem(exportRange);
+  const visibleExportPreview = exportPreview.key === exportKey ? exportPreview.data : null;
+
   const visibleTransfers = transferView.scopeId === scopeId ? transferView : { scopeId, data: null, loading: true, error: "" };
   const transferStatusText = serviceOnline ? transfersStatus(visibleTransfers) : "Connect to the local service to see transfers.";
   const summaryMessage = serviceOnline ? summaryStatus(visibleSummary) : "Connect to the local service to see the summary.";
@@ -1143,6 +1196,24 @@ function App() {
             </div>
           )}
           <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
+          <div className="export-panel">
+            <h3 className="transfer-heading">Export CSV</h3>
+            <p className="accounts-intro">Saves the posted register as a CSV file: the same 12 columns in the same order, oldest first, one currency per file. Amounts are exact; a value that has not been established is left empty, never written as 0. The same selection always produces the same file, and its SHA-256 is shown so the copy can be checked.</p>
+            <div className="summary-filter">
+              <label>From<input type="date" aria-label="Export from date" value={exportRange.from} onChange={(e) => setExportRange({ ...exportRange, from: e.target.value })} /></label>
+              <label>To<input type="date" aria-label="Export to date" value={exportRange.to} onChange={(e) => setExportRange({ ...exportRange, to: e.target.value })} /></label>
+              {(visibleExportPreview?.currencies.length ?? 0) > 1 && (
+                <label>Currency<select aria-label="Export currency" value={exportChosenCurrency} onChange={(e) => setExportChosenCurrency(e.target.value)}>
+                  <option value="">Choose…</option>
+                  {visibleExportPreview!.currencies.map((c) => <option key={c.currency} value={c.currency}>{`${c.currency} (${c.row_count})`}</option>)}
+                </select></label>
+              )}
+              <button className="primary-button" onClick={() => void exportCsv()} disabled={!serviceOnline || exportBusy || !!exportRangeProblem || !visibleExportPreview?.row_count || !exportCurrency(visibleExportPreview, exportChosenCurrency)}>Export CSV…</button>
+            </div>
+            {exportRangeProblem && <div className="detail-empty register-error">{exportRangeProblem}</div>}
+            {!exportRangeProblem && serviceOnline && <div className={`detail-empty ${exportPreview.error && exportPreview.key === exportKey ? "register-error" : ""}`}>{exportPreview.error && exportPreview.key === exportKey ? `The export could not be checked: ${exportPreview.error}` : previewText(visibleExportPreview, exportCurrency(visibleExportPreview, exportChosenCurrency))}</div>}
+            {exportMessage && <div className="detail-empty export-result">{exportMessage}</div>}
+          </div>
         </section>
 
         <section className="register-section" id="transfers">

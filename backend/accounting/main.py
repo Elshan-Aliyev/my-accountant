@@ -42,6 +42,7 @@ from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
 from accounting.reports import ReportError, category_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
+from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
 from accounting.imports import (
     NOT_FOUND,
@@ -179,6 +180,16 @@ def _valid_tax_name(value: str) -> str:
         return _valid_name(value)
     except ValueError:
         raise ValueError("Enter a tax category name of 1 to 80 characters.") from None
+
+
+class RegisterExport(BaseModel):
+    """A file path the user chose in the save dialog, and the selection to export."""
+
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=32767)
+    date_from: str | None = None
+    date_to: str | None = None
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
 
 
 class TransferPair(BaseModel):
@@ -472,6 +483,32 @@ def get_category_summary(scope_id: str, date_from: str | None = None, date_to: s
             return category_summary(connection, scope_id, date_from, date_to)
     except ReportError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/exports/register/preview")
+def get_export_preview(scope_id: str, date_from: str | None = None, date_to: str | None = None) -> dict:
+    """How many posted transactions an export of this selection would hold, per currency. Read-only."""
+    try:
+        with _connection() as connection:
+            return export_preview(connection, scope_id, date_from, date_to)
+    except ExportError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/scopes/{scope_id}/exports/register", status_code=201)
+def export_register(scope_id: str, request: RegisterExport) -> dict:
+    """Write the posted register (12 columns, one currency) as CSV to the path the user chose."""
+    db_path = database_path()
+    try:
+        destination = check_destination(request.path, db_path, [evidence_directory(db_path), backup_directory(db_path)])
+        with _connection() as connection:
+            return write_register_csv(connection, scope_id, destination, request.date_from, request.date_to, request.currency)
+    except ExportError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

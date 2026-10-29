@@ -102,6 +102,9 @@ a.nav-item { text-decoration: none; }
 .summary-table tr.summary-total td { font-weight: 700; border-top: 1px solid #c9d4cc; }
 .summary-table tr.summary-transfers td { color: #4e5d53; font-style: italic; }
 .summary-notice { color: #8b5a2b; }
+.export-panel { margin-top: 16px; padding-top: 14px; border-top: 1px solid #e1e8e2; }
+.export-panel select { font: inherit; font-size: 11px; padding: 6px 8px; border: 1px solid #d6dfd8; border-radius: 6px; }
+.export-result { overflow-wrap: anywhere; }
 .transfer-list { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
 .transfer-heading { font-size: 12px; margin: 6px 0 2px; color: #26332b; }
 .transfer-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px; align-items: center; padding: 10px 12px; border: 1px solid #e1e8e2; border-radius: 6px; font-size: 10px; }
