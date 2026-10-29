@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyCategoryChange, categoryLabel, ruleSummary, validateCategoryName, type Category, type VendorRule } from "../../src/categories.ts";
+import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "../../src/categories.ts";
 import { buildReviewPatch, rememberWanted, reviewFormFrom, type ReviewedRecord } from "../../src/staging.ts";
 
 function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
@@ -65,4 +65,23 @@ test("a rule is learned only when a category is newly chosen and remembering is 
   assert.equal(rememberWanted({ category_id: "c2" }, false), false);
   assert.equal(rememberWanted({ category_id: null }, true), false); // clearing a category teaches nothing
   assert.equal(rememberWanted({ account_id: "a2" }, true), false); // saving other fields never re-creates a stopped rule
+});
+
+test("choosing a category is a one-row exception when a rule or the list already categorized the row", () => {
+  const base = { id: null, name: null, source: null, rule_id: null, rule_match: null, overrides: null } as const;
+  assert.equal(rememberDefault({ ...base }), true); // uncategorized: teach the app
+  assert.equal(rememberDefault({ ...base, id: "c1", name: "Fuel", source: "builtin", rule_match: "esso" }), false);
+  assert.equal(rememberDefault({ ...base, id: "c1", name: "Coffee", source: "rule", rule_id: "v1", rule_match: "tim hortons" }), false);
+  assert.equal(rememberDefault({ ...base, id: "c2", name: "Treats", source: "user", overrides: { name: "Coffee", source: "rule", match: "tim hortons" } }), false);
+  assert.equal(rememberDefault({ ...base, id: "c2", name: "Treats", source: "user" }), true);
+});
+
+test("an exception says so and names what it replaces", () => {
+  const exception = { id: "c2", name: "Restaurants & Coffee", source: "user", rule_id: null, rule_match: null,
+    overrides: { name: "Fuel", source: "builtin", match: "esso" } } as const;
+  assert.equal(categoryLabel(exception), "Restaurants & Coffee (exception)");
+  assert.equal(exceptionText(exception), "Exception for this row only: the built-in list (“esso”) gives Fuel, and still does for other rows.");
+  assert.equal(exceptionText({ ...exception, overrides: { name: "Coffee", source: "rule", match: "tim hortons" } }),
+    "Exception for this row only: your rule (“tim hortons”) gives Coffee, and still does for other rows.");
+  assert.equal(exceptionText({ ...exception, overrides: null }), null);
 });

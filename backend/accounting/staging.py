@@ -322,22 +322,36 @@ def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[di
     return [{"code": code, "field": FINDINGS[code][0], "message": FINDINGS[code][1]} for code in sorted(codes)]
 
 
-def effective_category(row: sqlite3.Row, context: CategoryContext) -> dict[str, Any]:
-    """The row's own category choice, else the active vendor rule for its effective description (exact key, then
-    merchant key), else the built-in merchant list when the scope uses it (money out only), else none.
-    ``rule_match`` is the key the rule or list entry matched on."""
-    if row["category_id"]:
-        return {"id": row["category_id"], "name": row["category_name"], "source": "user", "rule_id": None, "rule_match": None}
+def _suggested_category(row: sqlite3.Row, context: CategoryContext) -> dict[str, Any] | None:
+    """What a vendor rule (exact key, then merchant key), else the built-in list, gives this row; None for nothing."""
     effective = _effective(row)
     rule = rule_for(context.rules, effective["description"])
     if rule:
-        return {"id": rule["category_id"], "name": rule["category_name"], "source": "rule", "rule_id": rule["rule_id"],
-                "rule_match": rule["match"]}
+        return {"id": rule["category_id"], "name": rule["category_name"], "source": "rule", "rule_id": rule["rule_id"], "match": rule["match"]}
     listed = context.builtin_for(effective["description"], effective["direction"])
     if listed:
-        return {"id": listed["category_id"], "name": listed["category_name"], "source": "builtin", "rule_id": None,
-                "rule_match": listed["match"]}
-    return {"id": None, "name": None, "source": None, "rule_id": None, "rule_match": None}
+        return {"id": listed["category_id"], "name": listed["category_name"], "source": "builtin", "rule_id": None, "match": listed["match"]}
+    return None
+
+
+def effective_category(row: sqlite3.Row, context: CategoryContext) -> dict[str, Any]:
+    """The row's own category choice, else the active vendor rule for its effective description (exact key, then
+    merchant key), else the built-in merchant list when the scope uses it (money out only), else none.
+
+    ``rule_match`` is the key the rule or list entry matched on. A choice of the row's own that differs from what
+    the rule or list gives is an exception for this row only: ``overrides`` names what it replaces, and the rule
+    and list are unchanged.
+    """
+    suggested = _suggested_category(row, context)
+    if row["category_id"]:
+        overrides = ({"name": suggested["name"], "source": suggested["source"], "match": suggested["match"]}
+                     if suggested and suggested["id"] != row["category_id"] else None)
+        return {"id": row["category_id"], "name": row["category_name"], "source": "user", "rule_id": None, "rule_match": None,
+                "overrides": overrides}
+    if suggested:
+        return {"id": suggested["id"], "name": suggested["name"], "source": suggested["source"], "rule_id": suggested["rule_id"],
+                "rule_match": suggested["match"], "overrides": None}
+    return {"id": None, "name": None, "source": None, "rule_id": None, "rule_match": None, "overrides": None}
 
 
 def effective_tax(row: sqlite3.Row) -> dict[str, Any]:

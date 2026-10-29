@@ -212,3 +212,46 @@ def test_migration_11_adds_empty_merchant_list_tables(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute("INSERT INTO merchant_list_settings(scope_id, enabled) VALUES ('no-such-scope', 1)")
     connection.close()
+
+
+# --- exceptions -------------------------------------------------------------------------------------------------
+
+def test_a_row_can_be_an_exception_without_changing_the_list_or_any_rule(api):
+    client, _, _ = api
+    batch = import_csv(api, PERSONAL, HEADER + "2026-03-01,ESSO 4521 TORONTO ON,TEST-EX,3.25,\n2026-03-02,ESSO 4521 TORONTO ON,TEST-EX,60.00,\n")
+    enable_with_starter(client, PERSONAL)
+    snack, fuel = records(client, PERSONAL, batch["id"])
+    restaurants = [c for c in client.get(f"/scopes/{PERSONAL}/categories").json() if c["name"] == "Restaurants & Coffee"][0]
+    saved = review(client, PERSONAL, snack["id"], {"category_id": restaurants["id"]}).json()
+    assert saved["category"]["source"] == "user" and saved["category"]["name"] == "Restaurants & Coffee"
+    assert saved["category"]["overrides"] == {"name": "Fuel", "source": "builtin", "match": "esso"}
+    assert rules(client, PERSONAL) == []
+    other = [r for r in records(client, PERSONAL, batch["id"]) if r["id"] == fuel["id"]][0]
+    assert (other["category"]["name"], other["category"]["source"]) == ("Fuel", "builtin")
+    entry = [e for e in merchant_list(client, PERSONAL).json()["entries"] if e["key"] == "esso"][0]
+    assert entry["pending_matches"] == 1  # the exception is no longer counted as the list's row
+    cleared = review(client, PERSONAL, snack["id"], {"category_id": None}).json()
+    assert (cleared["category"]["source"], cleared["category"]["overrides"]) == ("builtin", None)  # back to the list
+
+
+def test_an_exception_to_a_vendor_rule_leaves_the_rule_alone(api):
+    client, _, _ = api
+    batch = import_csv(api, PERSONAL, ROWS)
+    coffee = category(client, PERSONAL, "Coffee").json()
+    treats = category(client, PERSONAL, "Treats").json()
+    first = [r for r in records(client, PERSONAL, batch["id"]) if r["description"] == "TIM HORTONS #2231 TORONTO ON"][0]
+    review(client, PERSONAL, first["id"], {"category_id": coffee["id"], "remember_category": True})
+    refund = [r for r in records(client, PERSONAL, batch["id"]) if r["credit_minor"] is not None][0]
+    assert refund["category"]["source"] == "rule"
+    saved = review(client, PERSONAL, refund["id"], {"category_id": treats["id"]}).json()
+    assert saved["category"]["overrides"] == {"name": "Coffee", "source": "rule", "match": "tim hortons"}
+    assert [(r["match_text"], r["category_name"]) for r in rules(client, PERSONAL)] == [("tim hortons", "Coffee")]
+
+
+def test_a_choice_that_agrees_with_the_rule_is_not_an_exception(api):
+    client, _, _ = api
+    batch = import_csv(api, PERSONAL, ROWS)
+    enable_with_starter(client, PERSONAL)
+    row = [r for r in records(client, PERSONAL, batch["id"]) if r["description"] == "PETRO-CANADA 98132 TORONTO ON"][0]
+    saved = review(client, PERSONAL, row["id"], {"category_id": row["category"]["id"]}).json()
+    assert saved["category"]["source"] == "user" and saved["category"]["overrides"] is None

@@ -14,7 +14,7 @@ import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type Perio
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
-import { applyCategoryChange, categoryLabel, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
+import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
@@ -693,10 +693,13 @@ function App() {
       if (shown.current.scope !== scope || shown.current.batch !== batch) return;
       setSelectedRecord(saved);
       setReviewForm(reviewFormFrom(saved));
+      setRememberCategory(rememberDefault(saved.category));
       setRecordPage((page) => applyRecordUpdate(page, saved, scope, batch));
       setReviewMessage(saved.eligible ? "Saved. This row is ready." : "Saved. See what still needs attention.");
+      if ("category_id" in patch && !patch.remember_category && saved.category.overrides) {
+        setReviewMessage(`Saved as an exception for this row only. Other rows still get ${saved.category.overrides.name}.`);
+      }
       if (patch.remember_category) {
-        setRememberCategory(true);
         setReviewMessage("Saved. Other rows from the same merchant now use this category unless you choose another (see Settings → Categories and rules).");
         void rulesLoader.current?.load();
         const rows = await request<RecordPage>(backendConfig, batchPanelPaths(activeBatch, recordPageNumber, reviewFilter, false).records);
@@ -928,6 +931,7 @@ function App() {
       );
       if (shown.current.scope !== activeBatch.scope_id || shown.current.batch !== activeBatch.id) return;
       setSelectedRecord(record);
+      setRememberCategory(rememberDefault(record.category));
       setReviewForm(reviewFormFrom(record));
       setReviewMessage("");
     } catch (reason) {
@@ -1430,8 +1434,11 @@ function App() {
                           <p className="review-hint tax-explanation">{selectedRecord.tax.explanation}</p>
                           <label className="remember-category">
                             <input type="checkbox" checked={rememberCategory} disabled={locked || !reviewForm.category_id} onChange={(event) => setRememberCategory(event.target.checked)} />
-                            Remember for this merchant (other rows from the same merchant, whatever the store number or town, get this category unless you choose another)
+                            {selectedRecord.category.source === "rule" || selectedRecord.category.source === "builtin" || selectedRecord.category.overrides
+                              ? "Also change the rule for this merchant (leave unticked to make this row an exception: other rows keep their category)"
+                              : "Remember for this merchant (other rows from the same merchant, whatever the store number or town, get this category unless you choose another)"}
                           </label>
+                          {exceptionText(selectedRecord.category) && <p className="review-hint">{exceptionText(selectedRecord.category)}</p>}
                           <p className="review-hint"><a href={settingsHash("categories")}>Manage categories and vendor rules in Settings</a></p>
                           <div className="review-actions">
                             <button className="primary-button" onClick={() => void saveReview()} disabled={locked}>Save</button>

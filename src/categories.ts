@@ -17,7 +17,15 @@ export type VendorRule = {
   updated_at: string;
 };
 /** A row's effective category: its own choice ("user"), a vendor rule ("rule"), the built-in merchant list ("builtin"), or none. */
-export type CategoryRef = { id: string | null; name: string | null; source: "user" | "rule" | "builtin" | null; rule_id: string | null; rule_match?: string | null };
+export type CategoryRef = {
+  id: string | null;
+  name: string | null;
+  source: "user" | "rule" | "builtin" | null;
+  rule_id: string | null;
+  rule_match?: string | null;
+  /** For the row's own choice: the rule or list category it replaces on this row only (the rule itself is unchanged). */
+  overrides?: { name: string; source: "rule" | "builtin"; match: string } | null;
+};
 
 const NAME_RULE = "Enter a category name of 1 to 80 characters.";
 
@@ -31,7 +39,23 @@ export function validateCategoryName(name: string): string | null {
 export function categoryLabel(category: CategoryRef): string {
   if (!category.id || !category.name) return "Uncategorized";
   if (category.source === "rule") return `${category.name} (vendor rule)`;
+  if (category.source === "user" && category.overrides) return `${category.name} (exception)`;
   return category.source === "builtin" ? `${category.name} (built-in list)` : category.name;
+}
+
+/**
+ * Whether "Remember for this merchant" starts ticked: only for a row nothing categorized yet. When a rule or the
+ * list already gave the row a category, a different choice is an exception for that row and must not change the rule.
+ */
+export function rememberDefault(category: CategoryRef): boolean {
+  return category.source === null || (category.source === "user" && !category.overrides);
+}
+
+export function exceptionText(category: CategoryRef): string | null {
+  const replaced = category.source === "user" ? category.overrides : null;
+  if (!replaced) return null;
+  const from = replaced.source === "rule" ? "your rule" : "the built-in list";
+  return `Exception for this row only: ${from} (“${replaced.match}”) gives ${replaced.name}, and still does for other rows.`;
 }
 
 export function ruleSummary(rule: VendorRule): string {

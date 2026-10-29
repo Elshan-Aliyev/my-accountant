@@ -68,3 +68,23 @@ Changing a rule affects only unposted rows. Posted transactions are never change
 - Frontend: `ruleSummary` and `rememberWanted`.
 
 **Results:** backend 493 passed, frontend 75 passed, `npm run build` clean.
+
+## Exceptions: one row, rule unchanged
+
+(Branch `category-exceptions`.)
+
+A category chosen on a row always applies to that row only. It changes a rule only when "Remember" is ticked.
+
+**Remember default:**
+- **Ticked** for a row that nothing has categorized yet, so the app learns the merchant.
+- **Unticked** for a row that a vendor rule or the built-in list already categorized, or that is already an exception. A different choice is then a one-off. The checkbox reads "Also change the rule for this merchant" and is ticked only when the user wants that.
+
+**How an exception is reported:**
+- The row's category carries `overrides`: the name, source (`rule` or `builtin`) and key of what it replaces. It is null when the choice agrees with the rule or list, or when nothing would apply.
+- The interface labels the row "… (exception)" and explains: "Exception for this row only: the built-in list ("esso") gives Fuel, and still does for other rows."
+
+**Counts and clearing:**
+- Exceptions are not counted in a rule's or list entry's unposted-row count.
+- Clearing the row's choice returns it to the rule or list.
+
+Tests: `test_merchant_list.py` (exceptions to the list and to a vendor rule; agreeing choices are not exceptions) and `categories.test.ts` (`rememberDefault`, `exceptionText`, the label). Backend 524 passed, frontend 80 passed.

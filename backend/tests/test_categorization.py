@@ -82,9 +82,9 @@ def test_a_category_is_assigned_in_review_without_touching_staged_values(api):
     row = by_description(client, PERSONAL, batch["id"])["Synthetic Office Supply"]
     saved = review(client, PERSONAL, row["id"], {"category_id": meals["id"]}).json()
     assert saved["review"]["category_id"] == meals["id"]
-    assert saved["category"] == {"id": meals["id"], "name": "Meals", "source": "user", "rule_id": None, "rule_match": None}
+    assert saved["category"] == {"id": meals["id"], "name": "Meals", "source": "user", "rule_id": None, "rule_match": None, "overrides": None}
     assert saved["description"] == "Synthetic Office Supply"
-    assert review(client, PERSONAL, row["id"], {"category_id": None}).json()["category"] == {"id": None, "name": None, "source": None, "rule_id": None, "rule_match": None}
+    assert review(client, PERSONAL, row["id"], {"category_id": None}).json()["category"] == {"id": None, "name": None, "source": None, "rule_id": None, "rule_match": None, "overrides": None}
     assert '"changed_fields": ["category_id"]' in audit_payloads(db_path, "staged_row_reviewed")[-1]
 
 
@@ -125,7 +125,7 @@ def test_remembering_a_category_creates_an_exact_rule_for_matching_descriptions(
     assert (rule["match_text"], rule["category_id"], rule["category_name"], rule["is_active"]) == ("synthetic coffee shop", meals["id"], "Meals", True)
     after = by_description(client, PERSONAL, batch["id"])
     other = after["synthetic  coffee SHOP"]  # whitespace and case differ, the normalized text is identical
-    assert other["category"] == {"id": meals["id"], "name": "Meals", "source": "rule", "rule_id": rule["id"], "rule_match": "synthetic coffee shop"}
+    assert other["category"] == {"id": meals["id"], "name": "Meals", "source": "rule", "rule_id": rule["id"], "rule_match": "synthetic coffee shop", "overrides": None}
     assert other["review"]["category_id"] is None  # a rule suggestion is not written into the row's review
     assert after["Synthetic Office Supply"]["category"]["id"] is None  # no fuzzy matching
     assert audit_payloads(db_path, "vendor_rule_saved")

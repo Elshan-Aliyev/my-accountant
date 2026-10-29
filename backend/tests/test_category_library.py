@@ -60,7 +60,7 @@ def test_remembering_saves_the_merchant_and_matches_other_stores(api):
     rows = by_description(client, PERSONAL, batch["id"])
     for other in ("SYNTHETIC BEANS #4410 OTTAWA ON", "SYNTHETIC BEANS #9001 HALIFAX NS"):
         assert rows[other]["category"] == {"id": coffee["id"], "name": "Restaurants & Coffee", "source": "rule", "rule_id": rule["id"],
-                                           "rule_match": "synthetic beans"}
+                                           "rule_match": "synthetic beans", "overrides": None}
     assert rows["SYNTHETIC HARDWARE 0071 TORONTO ON"]["category"]["id"] is None
     assert all("synthetic beans" not in p.casefold() for p in audit_payloads(db_path, "vendor_rule_saved"))
 
