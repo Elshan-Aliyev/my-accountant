@@ -41,6 +41,7 @@ from accounting.tax import (
 from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
 from accounting.reports import ReportError, category_summary
+from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
 from accounting.imports import (
     NOT_FOUND,
@@ -178,6 +179,20 @@ def _valid_tax_name(value: str) -> str:
         return _valid_name(value)
     except ValueError:
         raise ValueError("Enter a tax category name of 1 to 80 characters.") from None
+
+
+class TransferPair(BaseModel):
+    """A posted withdrawal (money out) and a posted deposit (money in) in the same scope."""
+
+    model_config = ConfigDict(extra="forbid")
+    out_transaction_id: str = Field(min_length=1, max_length=64)
+    in_transaction_id: str = Field(min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def _two_transactions(self):
+        if self.out_transaction_id == self.in_transaction_id:
+            raise ValueError("A transfer needs two different transactions.")
+        return self
 
 
 class TaxCategoryCreate(BaseModel):
@@ -459,6 +474,45 @@ def get_category_summary(scope_id: str, date_from: str | None = None, date_to: s
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/transfers")
+def get_transfers(scope_id: str) -> dict:
+    """Transfer candidates (suggestions only) and the user's confirmed and dismissed decisions."""
+    try:
+        with _connection() as connection:
+            return list_transfers(connection, scope_id)
+    except TransferError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+def _decide(scope_id: str, request: TransferPair, status: str) -> dict:
+    try:
+        with _connection() as connection:
+            return decide(connection, scope_id, request.out_transaction_id, request.in_transaction_id, status)
+    except TransferError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.post("/scopes/{scope_id}/transfers", status_code=201)
+def confirm_transfer(scope_id: str, request: TransferPair) -> dict:
+    """Confirm that a current candidate pair is one transfer. Posted transactions are not changed."""
+    return _decide(scope_id, request, "confirmed")
+
+
+@app.post("/scopes/{scope_id}/transfers/dismissals", status_code=201)
+def dismiss_transfer(scope_id: str, request: TransferPair) -> dict:
+    """Record that a candidate pair is not a transfer, so it is no longer suggested."""
+    return _decide(scope_id, request, "dismissed")
+
+
+@app.post("/scopes/{scope_id}/transfers/{link_id}/undo")
+def undo_transfer(scope_id: str, link_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return undo(connection, scope_id, link_id)
+    except TransferError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 def _category_error(exc: CategoryError) -> HTTPException:

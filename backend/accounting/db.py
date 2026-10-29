@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -709,6 +709,63 @@ def _verify_tax_schema(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[8] = _migration_8
+
+
+def _migration_9(connection: sqlite3.Connection) -> None:
+    """Transfers: the user's decision that a posted withdrawal and deposit are one transfer (or are not).
+
+    Additive only. Posted transactions are never changed; a link only records the decision, and existing data
+    gets no links (no transfer is assumed for history). Decisions are never deleted: undoing one marks it
+    ``withdrawn``, which is final. A transaction is in at most one confirmed transfer, and a pair has at most one
+    active (confirmed or dismissed) decision.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        CREATE TABLE transfer_links (
+            id TEXT PRIMARY KEY,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            out_transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE RESTRICT,
+            in_transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE RESTRICT,
+            status TEXT NOT NULL CHECK (status IN ('confirmed', 'dismissed', 'withdrawn')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            CHECK (out_transaction_id <> in_transaction_id)
+        );
+        CREATE UNIQUE INDEX transfer_links_confirmed_out_uq ON transfer_links(out_transaction_id) WHERE status = 'confirmed';
+        CREATE UNIQUE INDEX transfer_links_confirmed_in_uq ON transfer_links(in_transaction_id) WHERE status = 'confirmed';
+        CREATE UNIQUE INDEX transfer_links_active_pair_uq ON transfer_links(out_transaction_id, in_transaction_id)
+            WHERE status IN ('confirmed', 'dismissed');
+        CREATE INDEX transfer_links_scope_idx ON transfer_links(scope_id, status);
+
+        CREATE TRIGGER transfer_links_insert BEFORE INSERT ON transfer_links BEGIN
+            SELECT RAISE(ABORT, 'a transfer decision starts confirmed or dismissed') WHERE NEW.status = 'withdrawn';
+            SELECT RAISE(ABORT, 'both transactions must belong to the transfer scope')
+            WHERE NOT EXISTS (SELECT 1 FROM transactions WHERE id = NEW.out_transaction_id AND scope_id = NEW.scope_id)
+               OR NOT EXISTS (SELECT 1 FROM transactions WHERE id = NEW.in_transaction_id AND scope_id = NEW.scope_id);
+        END;
+        CREATE TRIGGER transfer_links_fixed BEFORE UPDATE OF scope_id, out_transaction_id, in_transaction_id ON transfer_links
+        WHEN NEW.scope_id IS NOT OLD.scope_id OR NEW.out_transaction_id IS NOT OLD.out_transaction_id
+          OR NEW.in_transaction_id IS NOT OLD.in_transaction_id BEGIN
+            SELECT RAISE(ABORT, 'a transfer decision keeps its scope and transactions');
+        END;
+        CREATE TRIGGER transfer_links_status BEFORE UPDATE OF status ON transfer_links
+        WHEN NEW.status IS NOT OLD.status AND NOT (OLD.status IN ('confirmed', 'dismissed') AND NEW.status = 'withdrawn') BEGIN
+            SELECT RAISE(ABORT, 'a transfer decision can only be withdrawn');
+        END;
+        CREATE TRIGGER transfer_links_no_delete BEFORE DELETE ON transfer_links BEGIN
+            SELECT RAISE(ABORT, 'transfer decisions are withdrawn, never deleted');
+        END;
+        """
+    )
+    _verify_transfer_schema(connection)
+
+
+def _verify_transfer_schema(connection: sqlite3.Connection) -> None:
+    if connection.execute('PRAGMA foreign_key_check("transfer_links")').fetchall():
+        raise RuntimeError("migration 9 produced foreign-key violations")
+
+
+_MIGRATIONS[9] = _migration_9
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

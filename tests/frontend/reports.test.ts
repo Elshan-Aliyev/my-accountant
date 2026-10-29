@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  SUMMARY_COLUMNS, createSummaryLoader, rangeLabel, rangeProblem, summaryCategoryLabel, summaryPath, summaryStatus, toSummaryRow,
+  SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryCategoryLabel, summaryPath, summaryStatus, toSummaryRow,
   type CategorySummary, type DateRange, type SummaryFigures, type SummaryView,
 } from "../../src/reports.ts";
 
@@ -15,7 +15,8 @@ function figures(overrides: Partial<SummaryFigures> = {}): SummaryFigures {
 }
 
 function summary(scope: string, count = 1, range: Partial<CategorySummary> = {}): CategorySummary {
-  return { scope_id: scope, date_from: null, date_to: null, transaction_count: count, amount_unknown_count: 0, currencies: [], ...range };
+  return { scope_id: scope, date_from: null, date_to: null, transaction_count: count, amount_unknown_count: 0, transfer_candidate_count: 0,
+    currencies: [], ...range };
 }
 
 test("summary rows keep unknown HST visibly unknown and amounts exact", () => {
@@ -83,4 +84,11 @@ test("a failed request reports the error without showing stale figures", async (
   const loader = createSummaryLoader(async () => { throw new Error("Scope not found"); }, (view) => views.push(view));
   await loader.switchScope("gone");
   assert.deepEqual([views.at(-1)?.data, views.at(-1)?.error, views.at(-1)?.loading], [null, "Scope not found", false]);
+});
+
+test("unreviewed transfer candidates are announced, never silently excluded", () => {
+  assert.equal(candidateNotice(summary("s")), "");
+  assert.equal(candidateNotice(summary("s", 1, { transfer_candidate_count: 1 })),
+    "1 possible transfer awaits review in Transfers; until confirmed, it stays in the category rows below.");
+  assert.match(candidateNotice(summary("s", 1, { transfer_candidate_count: 2 })), /^2 possible transfers await review.*they stay/);
 });

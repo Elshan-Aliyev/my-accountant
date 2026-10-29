@@ -6,7 +6,8 @@ import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
-import { SUMMARY_COLUMNS, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
+import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
+import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, validateCategoryName, type Category, type VendorRule } from "./categories";
@@ -168,6 +169,17 @@ function App() {
       setSummaryView,
     );
   }
+  const [transferView, setTransferView] = useState<TransferView>({ scopeId: "", data: null, loading: false, error: "" });
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferMessage, setTransferMessage] = useState("");
+  const transferLoader = useRef<TransferLoader | null>(null);
+  if (!transferLoader.current) {
+    // Suggestions are read with GET; nothing is classified until the user confirms a pair.
+    transferLoader.current = createTransferLoader(
+      (scope, signal) => request<TransferList>(configRef.current, transfersPath(scope), { signal }),
+      setTransferView,
+    );
+  }
   const [categories, setCategories] = useState<HistoryView<Category>>({ scopeId: "", items: [], loading: false });
   const [vendorRules, setVendorRules] = useState<HistoryView<VendorRule>>({ scopeId: "", items: [], loading: false });
   const [newCategoryName, setNewCategoryName] = useState("");
@@ -249,6 +261,8 @@ function App() {
       void registerLoader.current?.switchScope(scopeId);
       setSummaryRange({ from: "", to: "" });
       void summaryLoader.current?.switchScope(scopeId);
+      setTransferMessage("");
+      void transferLoader.current?.switchScope(scopeId);
     }
   }, [scopeId]);
 
@@ -386,6 +400,31 @@ function App() {
     }
   };
 
+  const runTransferAction = async (action: () => Promise<TransferLink>, done: string) => {
+    const scope = scopeId;
+    setTransferBusy(true);
+    setTransferMessage("");
+    try {
+      await action();
+      if (scope === shown.current.scope) setTransferMessage(done);
+    } catch (reason) {
+      if (scope === shown.current.scope) setTransferMessage(reason instanceof Error ? reason.message : "The transfer decision could not be saved.");
+    } finally {
+      setTransferBusy(false);
+      void transferLoader.current?.reload();
+      void summaryLoader.current?.reload();
+    }
+  };
+
+  const decideTransfer = (candidate: TransferCandidate, decision: TransferDecision) => {
+    const { path, body } = decisionRequest(scopeId, candidate, decision);
+    return runTransferAction(() => request<TransferLink>(backendConfig, path, { method: "POST", body }),
+      decision === "confirm" ? "Transfer confirmed. Both transactions now appear under Confirmed transfers in the Category summary." : "Marked as not a transfer.");
+  };
+
+  const undoTransfer = (link: TransferLink) =>
+    runTransferAction(() => request<TransferLink>(backendConfig, undoPath(scopeId, link.id), { method: "POST" }), "Decision undone.");
+
   const addTaxCategory = async () => {
     const invalid = validateCategoryName(newTax.name);
     if (invalid) return setTaxMessage(invalid.replace("category", "tax category"));
@@ -465,6 +504,7 @@ function App() {
       if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(summarizePosting(result));
       void registerLoader.current?.reload();
       void summaryLoader.current?.reload();
+      void transferLoader.current?.reload();
     } catch (reason) {
       if (!isShown()) return;
       setPostingMessage(postingFailureMessage(reason));
@@ -730,6 +770,8 @@ function App() {
   const registerPages = pageCount(visibleRegister.data?.total ?? 0, REGISTER_PAGE_SIZE);
   const visibleSummary = summaryView.scopeId === scopeId ? summaryView : { scopeId, range: { from: "", to: "" }, data: null, loading: true, error: "" };
   const summaryRangeProblem = rangeProblem(summaryRange);
+  const visibleTransfers = transferView.scopeId === scopeId ? transferView : { scopeId, data: null, loading: true, error: "" };
+  const transferStatusText = serviceOnline ? transfersStatus(visibleTransfers) : "Connect to the local service to see transfers.";
   const summaryMessage = serviceOnline ? summaryStatus(visibleSummary) : "Connect to the local service to see the summary.";
 
   return (
@@ -744,6 +786,7 @@ function App() {
         <div className="nav-label">WORKSPACE</div>
         <div className="nav-item active"><span className="nav-icon">↥</span> Statement imports</div>
         <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
+        <a className="nav-item" href="#transfers"><span className="nav-icon">⇄</span> Transfers</a>
         <a className="nav-item" href="#category-summary"><span className="nav-icon">Σ</span> Category summary</a>
         <div className="sidebar-bottom">
           <span className={`service-dot ${serviceOnline ? "online" : ""}`} />
@@ -1102,12 +1145,51 @@ function App() {
           <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
         </section>
 
+        <section className="register-section" id="transfers">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REVIEW</span><h2>Transfers</h2></div>
+            <button className="subtle-button" onClick={() => void transferLoader.current?.reload()} disabled={!serviceOnline || visibleTransfers.loading}>Refresh <span>↻</span></button>
+          </div>
+          <p className="accounts-intro">Possible transfers between this scope's own accounts: a withdrawal and a deposit in different accounts with the same currency and exactly the same amount, at most {visibleTransfers.data?.window_days ?? 3} days apart. Descriptions are not used to match. These are suggestions only: nothing is treated as a transfer until you confirm it, and posted transactions are never changed.</p>
+          {transferMessage && <div className="detail-empty">{transferMessage}</div>}
+          {transferStatusText && <div className={`detail-empty ${visibleTransfers.error ? "register-error" : ""}`}>{transferStatusText}</div>}
+          {!!visibleTransfers.data?.candidates.length && (
+            <div className="transfer-list" role="list" aria-label="Possible transfers">
+              {visibleTransfers.data.candidates.map((candidate) => (
+                <div className="transfer-row" role="listitem" key={`${candidate.out.transaction_id}:${candidate.in.transaction_id}`}>
+                  <div className="transfer-legs">
+                    <span>{`Out: ${legText(candidate.out)}`}</span>
+                    <span>{`In: ${legText(candidate.in)}`}</span>
+                  </div>
+                  <div className="transfer-facts"><strong>{amountText(candidate)}</strong><small>{gapText(candidate.days_apart)}</small>{candidate.ambiguous && <span className="transfer-ambiguous">Ambiguous: another pair also matches</span>}</div>
+                  <div className="transfer-actions">
+                    <button className="primary-button" aria-label={`Confirm transfer ${candidate.out.description} to ${candidate.in.description}`} onClick={() => void decideTransfer(candidate, "confirm")} disabled={!serviceOnline || transferBusy}>Confirm transfer</button>
+                    <button className="subtle-button" aria-label={`Not a transfer ${candidate.out.description} to ${candidate.in.description}`} onClick={() => void decideTransfer(candidate, "dismiss")} disabled={!serviceOnline || transferBusy}>Not a transfer</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {([["Confirmed transfers", visibleTransfers.data?.confirmed ?? []], ["Marked as not a transfer", visibleTransfers.data?.dismissed ?? []]] as const).map(([title, links]) => links.length > 0 && (
+            <div className="transfer-list" role="list" aria-label={title} key={title}>
+              <h3 className="transfer-heading">{title}</h3>
+              {links.map((link) => (
+                <div className="transfer-row" role="listitem" key={link.id}>
+                  <div className="transfer-legs"><span>{`Out: ${legText(link.out)}`}</span><span>{`In: ${legText(link.in)}`}</span></div>
+                  <div className="transfer-facts"><strong>{amountText(link)}</strong></div>
+                  <div className="transfer-actions"><button className="subtle-button" aria-label={`Undo ${title} ${link.out.description} to ${link.in.description}`} onClick={() => void undoTransfer(link)} disabled={!serviceOnline || transferBusy}>Undo</button></div>
+                </div>
+              ))}
+            </div>
+          ))}
+        </section>
+
         <section className="register-section" id="category-summary">
           <div className="section-heading-row">
             <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Category summary</h2></div>
             <button className="subtle-button" onClick={() => void summaryLoader.current?.reload()} disabled={!serviceOnline || visibleSummary.loading}>Refresh <span>↻</span></button>
           </div>
-          <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers between your own accounts are not identified yet, so these are cash-flow totals, not income or expenses, and nothing here decides whether HST is recoverable.</p>
+          <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers you have confirmed are shown on their own row; transfers that are unconfirmed, or to accounts you have not registered, stay in the category rows, so these remain cash-flow totals, not income or expenses. Nothing here decides whether HST is recoverable.</p>
           <div className="summary-filter">
             <label>From<input type="date" aria-label="Summary from date" value={summaryRange.from} onChange={(e) => setSummaryRange({ ...summaryRange, from: e.target.value })} /></label>
             <label>To<input type="date" aria-label="Summary to date" value={summaryRange.to} onChange={(e) => setSummaryRange({ ...summaryRange, to: e.target.value })} /></label>
@@ -1119,6 +1201,7 @@ function App() {
           {!!visibleSummary.data?.transaction_count && (
             <div className="summary-meta">{`Showing ${rangeLabel(visibleSummary.data)} · ${visibleSummary.data.transaction_count} posted transactions${visibleSummary.data.amount_unknown_count ? ` · ${visibleSummary.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
           )}
+          {!!visibleSummary.data && !!candidateNotice(visibleSummary.data) && <div className="detail-empty summary-notice">{candidateNotice(visibleSummary.data)}</div>}
           {visibleSummary.data?.currencies.map((group) => (
             <div className="register-scroll summary-block" role="region" aria-label={`Category summary ${group.currency}`} tabIndex={0} key={group.currency}>
               <table className="register-table summary-table">
@@ -1128,6 +1211,7 @@ function App() {
                   {group.categories.map((category) => (
                     <tr key={category.category_id ?? "uncategorized"}>{toSummaryRow(category, group.currency, summaryCategoryLabel(category)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
                   ))}
+                  {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
                   <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
                 </tbody>
               </table>

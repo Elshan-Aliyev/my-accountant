@@ -78,7 +78,7 @@ def test_empty_scope_reports_nothing_rather_than_zero_totals(api):
     response = summary(client, PERSONAL)
     assert response.status_code == 200
     assert response.json() == {"scope_id": PERSONAL, "date_from": None, "date_to": None, "transaction_count": 0,
-                               "amount_unknown_count": 0, "currencies": []}
+                               "amount_unknown_count": 0, "transfer_candidate_count": 0, "currencies": []}
 
 
 def test_posted_transactions_are_summarized_by_category_with_known_and_undetermined_tax_apart(api):
@@ -188,3 +188,29 @@ def test_renamed_or_deactivated_categories_keep_their_posted_totals(api, scope):
     client.post(f"/scopes/{scope}/categories/{supplies['id']}/deactivate")
     entry = next(c for c in summary(client, scope).json()["currencies"][0]["categories"] if c["category_id"] == supplies["id"])
     assert entry["category"] == "Synthetic Hardware Supplies" and figures(entry) == (3, 11400, 1130, -10270, 3, -1182, -9088, 0, 0)
+
+
+def test_confirmed_transfers_leave_the_category_rows_but_stay_in_the_total(api):
+    client, db_path, _ = api
+    post_statement(api)
+    chequing, savings, card = (account(client, PERSONAL, name)["id"] for name in ("Synthetic Transfer A", "Synthetic Transfer B", "Synthetic Transfer C"))
+    connection = sqlite3.connect(db_path)
+    for tx_id, account_id, date, out, into in (("t-out", chequing, "2026-05-10", 50000, 0), ("t-in", savings, "2026-05-11", 0, 50000),
+                                               ("c-out", chequing, "2026-05-20", 2500, 0), ("c-in", card, "2026-05-20", 0, 2500)):
+        connection.execute("INSERT INTO transactions(id,scope_id,account_id,transaction_date,payment_source,description,withdrawal_hst_minor,"
+                           "deposit_hst_minor) VALUES (?,?,?,?,?,?,?,?)", (tx_id, PERSONAL, account_id, date, "Synthetic", "Synthetic Move", out, into))
+    connection.commit()
+    connection.close()
+    before = summary(client, PERSONAL).json()
+    assert before["transfer_candidate_count"] == 2 and before["currencies"][0]["transfers"] is None
+    assert client.post(f"/scopes/{PERSONAL}/transfers", json={"out_transaction_id": "t-out", "in_transaction_id": "t-in"}).status_code == 201
+    body = summary(client, PERSONAL).json()
+    (cad,) = body["currencies"]
+    assert body["transfer_candidate_count"] == 1  # the unconfirmed pair still awaits review and stays in its category
+    assert figures(cad["transfers"]) == (2, 50000, 50000, 0, 0, None, None, 2, 0)
+    uncategorized = next(c for c in cad["categories"] if c["category_id"] is None)
+    assert figures(uncategorized) == (3, 2800, 2500, -300, 0, None, None, 3, -300)  # bank fee + the unconfirmed pair
+    assert figures(cad["totals"]) == (9, 68450, 53630, -14820, 4, -1182, -13338, 5, -300)  # every posted transaction once
+    assert sum(c["transaction_count"] for c in cad["categories"]) + cad["transfers"]["transaction_count"] == cad["totals"]["transaction_count"]
+    one_leg = summary(client, PERSONAL, date_from="2026-05-11").json()["currencies"][0]["transfers"]
+    assert figures(one_leg) == (1, 0, 50000, 50000, 0, None, None, 1, 50000)  # a range can cut a transfer; its leg is still a transfer

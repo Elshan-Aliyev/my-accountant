@@ -15,13 +15,16 @@ export type SummaryFigures = {
   tax_undetermined_cash_flow_minor: number;
 };
 export type SummaryCategory = SummaryFigures & { category_id: string | null; category: string | null };
-export type SummaryCurrency = { currency: string; categories: SummaryCategory[]; totals: SummaryFigures };
+/** ``transfers``: transactions in user-confirmed transfers (excluded from the category rows); ``totals`` cover everything. */
+export type SummaryCurrency = { currency: string; categories: SummaryCategory[]; transfers: SummaryFigures | null; totals: SummaryFigures };
 export type CategorySummary = {
   scope_id: string;
   date_from: string | null;
   date_to: string | null;
   transaction_count: number;
   amount_unknown_count: number;
+  /** Possible transfers still awaiting the user's review (all dates); they stay in their categories until confirmed. */
+  transfer_candidate_count: number;
   currencies: SummaryCurrency[];
 };
 export type DateRange = { from: string; to: string };
@@ -73,6 +76,12 @@ export function toSummaryRow(figures: SummaryFigures, currency: string, label: s
 
 export function summaryCategoryLabel(category: SummaryCategory): string {
   return category.category ?? "Uncategorized";
+}
+
+export function candidateNotice(data: CategorySummary): string {
+  const n = data.transfer_candidate_count;
+  if (!n) return "";
+  return `${n} possible transfer${n === 1 ? "" : "s"} await${n === 1 ? "s" : ""} review in Transfers; until confirmed, ${n === 1 ? "it stays" : "they stay"} in the category rows below.`;
 }
 
 export function rangeLabel(data: CategorySummary): string {

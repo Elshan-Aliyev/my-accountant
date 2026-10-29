@@ -42,7 +42,7 @@ def test_fresh_database_reaches_version_8_with_tax_schema():
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     migrate(connection)
-    assert db.SCHEMA_VERSION == 8 and versions(connection) == list(range(1, 9))
+    assert versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     assert {"id", "scope_id", "name", "name_key", "treatment", "rate_bp", "is_active"} <= {r[1] for r in connection.execute("PRAGMA table_info(tax_categories)")}
     assert "tax_category_id" in {r[1] for r in connection.execute("PRAGMA table_info(import_record_reviews)")}
     assert {"tax_category_id", "tax_rate_bp"} <= {r[1] for r in connection.execute("PRAGMA table_info(transactions)")}
@@ -104,5 +104,5 @@ def test_recovery_sets_work_on_the_version_8_schema(tmp_path, monkeypatch):
     migrate(connection, backup_dir=tmp_path / "backups")
     connection.close()
     manifest = create_recovery_set(path, tmp_path / "evidence", tmp_path / "sets", "v8")
-    assert manifest["database"]["schema_versions"] == list(range(1, 9))
+    assert manifest["database"]["schema_versions"] == list(range(1, db.SCHEMA_VERSION + 1))
     assert verify_recovery_set(tmp_path / "sets" / manifest["set_name"])["status"] == "verified"
