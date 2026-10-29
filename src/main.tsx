@@ -5,6 +5,7 @@ import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog"
 import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, errorDetailMessage, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
+import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./settings";
 import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
@@ -146,6 +147,8 @@ function App() {
   const [rowAccount, setRowAccount] = useState<{ name: string; account_type: AccountType; currency: string; link_to: string }>({ name: "", account_type: "credit_card", currency: "CAD", link_to: "" });
   const [accountMessage, setAccountMessage] = useState("");
   const [accountBusy, setAccountBusy] = useState(false);
+  // Workspace or Settings page, from the address hash (#settings/<tab>), so sidebar links and Back work.
+  const [appView, setAppView] = useState<AppView>(() => viewFromHash(window.location.hash));
   const [reviewForm, setReviewForm] = useState<ReviewForm | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewMessage, setReviewMessage] = useState("");
@@ -271,6 +274,18 @@ function App() {
       if (reason instanceof Error) setBackendConfig((current) => ({ ...current, online: false, error: reason.message }));
     }
   }, []);
+
+  useEffect(() => {
+    const follow = () => setAppView(viewFromHash(window.location.hash));
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
+
+  useEffect(() => {
+    // A workspace anchor (e.g. #transfers) may only exist after leaving Settings: scroll once it is rendered.
+    if (appView.view === "workspace" && appView.anchor) document.getElementById(appView.anchor)?.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }, [appView]);
 
   useEffect(() => {
     void refresh();
@@ -926,11 +941,13 @@ function App() {
         </div>
         <div className="sidebar-rule" />
         <div className="nav-label">WORKSPACE</div>
-        <div className="nav-item active"><span className="nav-icon">↥</span> Statement imports</div>
+        <a className={`nav-item ${appView.view === "workspace" ? "active" : ""}`} href="#imports"><span className="nav-icon">↥</span> Statement imports</a>
         <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
         <a className="nav-item" href="#transfers"><span className="nav-icon">⇄</span> Transfers</a>
         <a className="nav-item" href="#category-summary"><span className="nav-icon">Σ</span> Category summary</a>
         <a className="nav-item" href="#period-summary"><span className="nav-icon">▦</span> Period summary</a>
+        <div className="nav-label">SETTINGS</div>
+        {SETTINGS_TABS.map((tab) => <a key={tab.id} className={`nav-item ${appView.view === "settings" && appView.tab === tab.id ? "active" : ""}`} href={settingsHash(tab.id)}><span className="nav-icon">⚙</span> {tab.label}</a>)}
         <div className="sidebar-bottom">
           <span className={`service-dot ${serviceOnline ? "online" : ""}`} />
           <span>{serviceOnline ? "Local service connected" : "Local service offline"}</span>
@@ -940,15 +957,21 @@ function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div><span className="eyebrow">DOCUMENT CENTER</span><span className="breadcrumb"> / Imports</span></div>
+          <div><span className="eyebrow">DOCUMENT CENTER</span><span className="breadcrumb"> / {appView.view === "settings" ? "Settings" : "Imports"}</span></div>
           <div className="local-badge"><span className="lock-icon">▣</span> Stored locally</div>
         </header>
 
         <section className="page-heading">
           <div>
-            <span className="section-kicker">SPRINT 02 · DOCUMENT INTAKE</span>
-            <h1>Statement imports</h1>
-            <p>Scan a folder, extract statement data, and review each document’s import status.</p>
+            {appView.view === "settings" ? <>
+              <span className="section-kicker">SETTINGS · {selectedScope?.name?.toUpperCase() ?? "SCOPE"}</span>
+              <h1>Settings</h1>
+              <p>Accounts, categories, vendor rules, tax categories and preferences. Everything except Preferences belongs to the selected accounting scope.</p>
+            </> : <>
+              <span className="section-kicker">SPRINT 02 · DOCUMENT INTAKE</span>
+              <h1>Statement imports</h1>
+              <p>Scan a folder, extract statement data, and review each document’s import status.</p>
+            </>}
           </div>
           <div className="scope-control">
             <label htmlFor="scope">ACCOUNTING SCOPE</label>
@@ -966,487 +989,510 @@ function App() {
           </section>
         )}
 
-        <section className="import-panel">
-          <div className="panel-intro">
-            <div className="upload-illustration"><span>↥</span><i>PDF</i><i>CSV</i></div>
-            <div>
-              <div className="panel-title-row"><h2>Import from a folder</h2><span className="private-label">PRIVATE BY DEFAULT</span></div>
-              <p>Choose a folder. Supported files are inspected and hashed before parsing. Unsupported and executable files are rejected.</p>
-              <div className="format-list"><span>CSV</span><span>XLS</span><span>XLSX</span><span>PDF</span><span>JPEG</span></div>
+        {appView.view === "settings" && <>
+          <nav className="settings-tabs" aria-label="Settings">
+            {SETTINGS_TABS.map((tab) => <a key={tab.id} className={appView.tab === tab.id ? "active" : ""} aria-current={appView.tab === tab.id ? "page" : undefined} href={settingsHash(tab.id)}>{tab.label}</a>)}
+          </nav>
+          {appView.tab === "accounts" && <>
+          <section className="accounts-section">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · FINANCIAL ACCOUNTS</span><h2>Accounts</h2></div>
             </div>
-          </div>
-          <div className="panel-action">
-            <button className="primary-button" onClick={() => void chooseFolder()} disabled={busy || !serviceOnline || !selectedScope}>
-              {busy ? <><span className="spinner" /> Working…</> : <>Choose folder <span>→</span></>}
-            </button>
-            <small>Files remain on this computer.</small>
-          </div>
-        </section>
-
-        {importPreview && importPreview.scope_id === scopeId && (
-          <section className="import-confirm" aria-label="Confirm import">
-            <span className="eyebrow">CONFIRM IMPORT · {selectedScope?.name?.toUpperCase() ?? "SCOPE"}</span>
-            <h3>Import this folder?</h3>
-            <div className="import-confirm-path"><span>Folder</span><code>{importPreview.folder}</code></div>
-            <p>{describePreview(importPreview)}. Starting the import reads these files and keeps a verified copy of each supported file in this app's evidence storage. Nothing has been read or copied yet.</p>
-            {previewProblem(importPreview) && <div className="notice error">{previewProblem(importPreview)}</div>}
-            {importPreview.large_folder && (
-              <label className="import-confirm-large">
-                <input type="checkbox" checked={largeFolderAcknowledged} onChange={(event) => setLargeFolderAcknowledged(event.target.checked)} />
-                This is a large folder ({importPreview.file_count} files). I checked that it is the folder I meant to import.
-              </label>
-            )}
-            <div className="review-actions">
-              <button className="primary-button" onClick={() => void startImport()} disabled={!canStartImport(importPreview, scopeId, busy, largeFolderAcknowledged)}>Start Import</button>
-              <button className="subtle-button" onClick={cancelImport} disabled={busy}>Cancel</button>
+            <p className="accounts-intro">Register the chequing, savings, credit-card and cash accounts this scope uses. Transactions will be posted to a registered, active account.</p>
+            <div className="account-form">
+              <label>Name<input value={newAccount.name} maxLength={80} placeholder="e.g. Main chequing" onChange={(event) => setNewAccount({ ...newAccount, name: event.target.value })} disabled={!serviceOnline || accountBusy} /></label>
+              <label>Type<select value={newAccount.account_type} onChange={(event) => setNewAccount({ ...newAccount, account_type: event.target.value as AccountType })} disabled={!serviceOnline || accountBusy}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
+              <label>Currency<select value={newAccount.currency} onChange={(event) => setNewAccount({ ...newAccount, currency: event.target.value })} disabled={!serviceOnline || accountBusy}>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+              <label>Account number on statements (optional)<input value={newAccount.account_number} maxLength={40} placeholder="e.g. 5446 12XX XXXX 0897" onChange={(event) => setNewAccount({ ...newAccount, account_number: event.target.value })} disabled={!serviceOnline || accountBusy} /></label>
+              <button className="primary-button" onClick={() => void registerAccount()} disabled={!serviceOnline || accountBusy || !selectedScope}>Register account</button>
+            </div>
+            {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
+            <div className="account-list">
+              {visibleAccounts.length === 0 ? (
+                <div className="detail-empty">{accountsLoading && serviceOnline ? "Loading accounts…" : "No accounts registered in this scope yet."}</div>
+              ) : visibleAccounts.map((account) => (
+                <div className={`account-row ${account.is_active ? "" : "inactive"}`} key={account.id}>
+                  {editing?.id === account.id ? (
+                    <>
+                      <input value={editing.name} maxLength={80} aria-label="Account name" onChange={(event) => setEditing({ ...editing, name: event.target.value })} />
+                      <select value={editing.account_type} aria-label="Account type" onChange={(event) => setEditing({ ...editing, account_type: event.target.value as AccountType })}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select>
+                      <input value={editing.account_number} maxLength={40} aria-label="Account number on statements" placeholder="Account number (optional)" onChange={(event) => setEditing({ ...editing, account_number: event.target.value })} />
+                      <button className="subtle-button" onClick={() => void saveAccountEdit()} disabled={accountBusy}>Save</button>
+                      <button className="subtle-button" onClick={() => setEditing(null)} disabled={accountBusy}>Cancel</button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="account-name"><strong>{account.name}</strong><small>{account.account_type_label} · {account.currency}{account.account_number ? ` · No. ${account.account_number}` : ""}</small></span>
+                      <span className={`status-pill ${account.is_active ? "status-completed" : "status-rejected"}`}>{account.is_active ? "Active" : "Inactive"}</span>
+                      {account.is_active && <button className="subtle-button" onClick={() => setEditing({ id: account.id, name: account.name, account_type: account.account_type, account_number: account.account_number ?? "" })} disabled={accountBusy}>Edit</button>}
+                      {account.is_active && <button className="subtle-button" onClick={() => void deactivateAccount(account)} disabled={accountBusy}>Deactivate</button>}
+                    </>
+                  )}
+                </div>
+              ))}
             </div>
           </section>
-        )}
+          </>}
+          {appView.tab === "categories" && <>
 
-        <section className="accounts-section">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · FINANCIAL ACCOUNTS</span><h2>Accounts</h2></div>
-          </div>
-          <p className="accounts-intro">Register the chequing, savings, credit-card and cash accounts this scope uses. Transactions will be posted to a registered, active account.</p>
-          <div className="account-form">
-            <label>Name<input value={newAccount.name} maxLength={80} placeholder="e.g. Main chequing" onChange={(event) => setNewAccount({ ...newAccount, name: event.target.value })} disabled={!serviceOnline || accountBusy} /></label>
-            <label>Type<select value={newAccount.account_type} onChange={(event) => setNewAccount({ ...newAccount, account_type: event.target.value as AccountType })} disabled={!serviceOnline || accountBusy}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
-            <label>Currency<select value={newAccount.currency} onChange={(event) => setNewAccount({ ...newAccount, currency: event.target.value })} disabled={!serviceOnline || accountBusy}>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
-            <label>Account number on statements (optional)<input value={newAccount.account_number} maxLength={40} placeholder="e.g. 5446 12XX XXXX 0897" onChange={(event) => setNewAccount({ ...newAccount, account_number: event.target.value })} disabled={!serviceOnline || accountBusy} /></label>
-            <button className="primary-button" onClick={() => void registerAccount()} disabled={!serviceOnline || accountBusy || !selectedScope}>Register account</button>
-          </div>
-          <div className="account-form default-currency">
-            <label>Default currency<select aria-label="Default currency" value={defaultCurrency} onChange={(event) => void changeDefaultCurrency(event.target.value)} disabled={!serviceOnline}>
-              <option value="">None (always ask)</option>
-              {CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
-            </select></label>
-            <p className="review-hint">Used only when a statement shows no currency and the row has no account. A row's account currency comes first. Applies to all scopes; posted transactions never change.</p>
-          </div>
-          {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
-          <div className="account-list">
-            {visibleAccounts.length === 0 ? (
-              <div className="detail-empty">{accountsLoading && serviceOnline ? "Loading accounts…" : "No accounts registered in this scope yet."}</div>
-            ) : visibleAccounts.map((account) => (
-              <div className={`account-row ${account.is_active ? "" : "inactive"}`} key={account.id}>
-                {editing?.id === account.id ? (
-                  <>
-                    <input value={editing.name} maxLength={80} aria-label="Account name" onChange={(event) => setEditing({ ...editing, name: event.target.value })} />
-                    <select value={editing.account_type} aria-label="Account type" onChange={(event) => setEditing({ ...editing, account_type: event.target.value as AccountType })}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select>
-                    <input value={editing.account_number} maxLength={40} aria-label="Account number on statements" placeholder="Account number (optional)" onChange={(event) => setEditing({ ...editing, account_number: event.target.value })} />
-                    <button className="subtle-button" onClick={() => void saveAccountEdit()} disabled={accountBusy}>Save</button>
-                    <button className="subtle-button" onClick={() => setEditing(null)} disabled={accountBusy}>Cancel</button>
-                  </>
-                ) : (
-                  <>
-                    <span className="account-name"><strong>{account.name}</strong><small>{account.account_type_label} · {account.currency}{account.account_number ? ` · No. ${account.account_number}` : ""}</small></span>
-                    <span className={`status-pill ${account.is_active ? "status-completed" : "status-rejected"}`}>{account.is_active ? "Active" : "Inactive"}</span>
-                    {account.is_active && <button className="subtle-button" onClick={() => setEditing({ id: account.id, name: account.name, account_type: account.account_type, account_number: account.account_number ?? "" })} disabled={accountBusy}>Edit</button>}
-                    {account.is_active && <button className="subtle-button" onClick={() => void deactivateAccount(account)} disabled={accountBusy}>Deactivate</button>}
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="accounts-section categories-section">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories</h2></div>
-          </div>
-          <p className="accounts-intro">Choose a category while reviewing a row. "Remember for this description" creates a vendor rule that suggests the same category for rows with exactly the same description. Tax treatment is not set by categories.</p>
-          <div className="account-form">
-            <label>Name<input value={newCategoryName} maxLength={80} placeholder="e.g. Office supplies" onChange={(event) => setNewCategoryName(event.target.value)} disabled={!serviceOnline || categoryBusy} /></label>
-            <button className="primary-button" onClick={() => void addCategory()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add category</button>
-          </div>
-          {categoryMessage && <div className="notice account-notice">{categoryMessage}</div>}
-          <div className="account-list">
-            {visibleCategories.length === 0 ? (
-              <div className="detail-empty">{categoriesLoading && serviceOnline ? "Loading categories…" : "No categories in this scope yet."}</div>
-            ) : visibleCategories.map((item) => (
-              <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
-                {editingCategory?.id === item.id ? (
-                  <>
-                    <input value={editingCategory.name} maxLength={80} aria-label="Category name" onChange={(event) => setEditingCategory({ ...editingCategory, name: event.target.value })} />
-                    <button className="subtle-button" onClick={() => void saveCategoryName()} disabled={categoryBusy}>Save</button>
-                    <button className="subtle-button" onClick={() => setEditingCategory(null)} disabled={categoryBusy}>Cancel</button>
-                  </>
-                ) : (
-                  <>
-                    <span className="account-name"><strong>{item.name}</strong></span>
-                    <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
-                    {item.is_active && <button className="subtle-button" onClick={() => setEditingCategory({ id: item.id, name: item.name })} disabled={categoryBusy}>Rename</button>}
-                    {item.is_active && <button className="subtle-button" onClick={() => void retireCategory(item)} disabled={categoryBusy}>Deactivate</button>}
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="file-list-title">VENDOR RULES <span>{visibleRules.filter((rule) => rule.is_active).length}</span></div>
-          <div className="account-list">
-            {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
-              <div className="account-row" key={rule.id}>
-                <span className="account-name"><strong>“{rule.match_text}”</strong><small>→ {rule.category_name}{rule.category_active ? "" : " (category inactive: rule not applied)"}</small></span>
-                <button className="subtle-button" onClick={() => void retireRule(rule)} disabled={categoryBusy}>Stop applying</button>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="accounts-section categories-section">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · TAX CATEGORIES</span><h2>Tax categories</h2></div>
-          </div>
-          <p className="accounts-intro">Choose a tax category while reviewing a row to calculate its HST. "HST included" splits the statement amount at the rate you enter here (no rate is assumed). Zero-rated and exempt mean no HST. Rows without a tax category stay undetermined; nothing is calculated for them.</p>
-          <div className="account-form">
-            <label>Name<input value={newTax.name} maxLength={80} placeholder="e.g. HST 13% (Ontario)" onChange={(event) => setNewTax({ ...newTax, name: event.target.value })} disabled={!serviceOnline || taxBusy} /></label>
-            <label>Treatment<select value={newTax.treatment} onChange={(event) => setNewTax({ ...newTax, treatment: event.target.value as TaxTreatment })} disabled={!serviceOnline || taxBusy}>{TAX_TREATMENTS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-            <label>Rate %<input value={newTax.treatment === "included" ? newTax.rate : ""} inputMode="decimal" placeholder={newTax.treatment === "included" ? "e.g. 13" : "No rate"} onChange={(event) => setNewTax({ ...newTax, rate: event.target.value })} disabled={!serviceOnline || taxBusy || newTax.treatment !== "included"} /></label>
-            <button className="primary-button" onClick={() => void addTaxCategory()} disabled={!serviceOnline || taxBusy || !selectedScope}>Add tax category</button>
-          </div>
-          {taxMessage && <div className="notice account-notice">{taxMessage}</div>}
-          <div className="account-list">
-            {visibleTaxCategories.length === 0 ? (
-              <div className="detail-empty">{taxLoading && serviceOnline ? "Loading tax categories…" : "No tax categories in this scope yet."}</div>
-            ) : visibleTaxCategories.map((item) => (
-              <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
-                {editingTax?.id === item.id ? (
-                  <>
-                    <input value={editingTax.name} maxLength={80} aria-label="Tax category name" onChange={(event) => setEditingTax({ ...editingTax, name: event.target.value })} />
-                    <button className="subtle-button" onClick={() => void saveTaxName()} disabled={taxBusy}>Save</button>
-                    <button className="subtle-button" onClick={() => setEditingTax(null)} disabled={taxBusy}>Cancel</button>
-                  </>
-                ) : (
-                  <>
-                    <span className="account-name"><strong>{item.name}</strong><small>{item.label}</small></span>
-                    <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
-                    {item.is_active && <button className="subtle-button" onClick={() => setEditingTax({ id: item.id, name: item.name })} disabled={taxBusy}>Rename</button>}
-                    {item.is_active && <button className="subtle-button" onClick={() => void retireTaxCategory(item)} disabled={taxBusy}>Deactivate</button>}
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
-
-        <section className="history-section">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">ACTIVITY</span><h2>Import history</h2></div>
-            <button className="subtle-button" onClick={() => void refresh()}>Refresh <span>↻</span></button>
-          </div>
-          <div className="history-layout">
-            <div className="history-list">
-              {visibleHistory.length === 0 && historyLoading && serviceOnline ? (
-                <div className="empty-state"><div className="empty-icon">▤</div><strong>Loading imports…</strong><span>Reading this scope's import history.</span></div>
-              ) : visibleHistory.length === 0 ? (
-                <div className="empty-state"><div className="empty-icon">▤</div><strong>No imports yet</strong><span>Choose a statement folder to start a local import.</span></div>
-              ) : visibleHistory.map((batch) => (
-                <button className={`history-card ${activeBatch?.id === batch.id ? "selected" : ""}`} key={batch.id} onClick={() => void openBatch(batch.id)}>
-                  <span className="history-symbol">▤</span>
-                  <span className="history-main"><strong>{folderName(batch.selected_folder)}</strong><small>{batch.scope_name ?? scopes.find((scope) => scope.id === batch.scope_id)?.name ?? "Accounting scope"} · {new Date(batch.created_at).toLocaleString()}</small></span>
-                  <span className={`status-pill status-${batch.status}`}>{batch.status}</span>
-                  <span className="history-count">{batch.file_count} files</span>
-                </button>
-              ))}
+          </>}
+          {appView.tab === "tax" && <>
+          <section className="accounts-section categories-section">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories</h2></div>
             </div>
-            <div className="detail-panel">
-              {activeBatch ? (
-                <>
-                  <div className="detail-heading"><div><span className="eyebrow">BATCH DETAILS</span><h3>{folderName(activeBatch.selected_folder)}</h3></div><span className={`status-pill status-${activeBatch.status}`}>{activeBatch.status}</span></div>
-                  <div className="summary-grid">
-                    <div><strong>{activeBatch.file_count}</strong><span>Files scanned</span></div>
-                    <div><strong>{(activeBatch.counts?.parsed ?? 0) + (activeBatch.counts?.review ?? 0)}</strong><span>Files processed</span></div>
-                    <div><strong>{activeBatch.counts?.review ?? 0}</strong><span>Files needing review</span></div>
-                    <div><strong>{activeBatch.record_count}</strong><span>Staged rows</span></div>
-                    <div><strong>{activeBatch.counts?.duplicate ?? 0}</strong><span>Duplicates</span></div>
-                    <div><strong>{activeBatch.overlap_candidate_count ?? 0}</strong><span>Possible overlaps</span></div>
-                  </div>
-                  {validation?.posting
-                    ? <div className="staging-notice posted-notice"><span>✓</span> Posted to the ledger on {new Date(validation.posting.posted_at).toLocaleString()}: {validation.posting.posted_count} transactions{validation.posting.excluded_count ? `, ${validation.posting.excluded_count} excluded rows not posted` : ""}.</div>
-                    : <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing in this import has been posted to accounting transactions yet.</div>}
-                  {!!activeBatch.retryable_file_count && (
-                    <div className="retry-row"><span>{activeBatch.retryable_file_count} failed file(s) can be retried.</span><button className="subtle-button" onClick={() => void retryFailedFiles()} disabled={busy}>Retry failed files</button></div>
+            <p className="accounts-intro">Choose a category while reviewing a row. "Remember for this description" creates a vendor rule that suggests the same category for rows with exactly the same description. Tax treatment is not set by categories.</p>
+            <div className="account-form">
+              <label>Name<input value={newCategoryName} maxLength={80} placeholder="e.g. Office supplies" onChange={(event) => setNewCategoryName(event.target.value)} disabled={!serviceOnline || categoryBusy} /></label>
+              <button className="primary-button" onClick={() => void addCategory()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add category</button>
+            </div>
+            {categoryMessage && <div className="notice account-notice">{categoryMessage}</div>}
+            <div className="account-list">
+              {visibleCategories.length === 0 ? (
+                <div className="detail-empty">{categoriesLoading && serviceOnline ? "Loading categories…" : "No categories in this scope yet."}</div>
+              ) : visibleCategories.map((item) => (
+                <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
+                  {editingCategory?.id === item.id ? (
+                    <>
+                      <input value={editingCategory.name} maxLength={80} aria-label="Category name" onChange={(event) => setEditingCategory({ ...editingCategory, name: event.target.value })} />
+                      <button className="subtle-button" onClick={() => void saveCategoryName()} disabled={categoryBusy}>Save</button>
+                      <button className="subtle-button" onClick={() => setEditingCategory(null)} disabled={categoryBusy}>Cancel</button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="account-name"><strong>{item.name}</strong></span>
+                      <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
+                      {item.is_active && <button className="subtle-button" onClick={() => setEditingCategory({ id: item.id, name: item.name })} disabled={categoryBusy}>Rename</button>}
+                      {item.is_active && <button className="subtle-button" onClick={() => void retireCategory(item)} disabled={categoryBusy}>Deactivate</button>}
+                    </>
                   )}
-                  <div className="file-list-title">SOURCE DOCUMENTS <span>{documents.length}</span></div>
-                  <div className="file-list">
-                    {(activeBatch.files ?? []).map((file) => (
-                      <div className="file-row" key={file.id}>
-                        <span className="file-type">{file.detected_format?.toUpperCase() ?? "FILE"}</span>
-                        <span className="file-name"><strong>{file.relative_path}</strong>{file.record_count > 0 && <small>{file.record_count} staged rows</small>}{documents.find((document) => document.batch_file_id === file.id)?.sha256 && <small>SHA-256: {documents.find((document) => document.batch_file_id === file.id)?.sha256}</small>}{file.error_code && <small className="file-error">{file.error_message ?? file.error_code.replace(/_/g, " ")}</small>}</span>
-                        <span className={`status-pill status-${file.status}`}>{file.status}</span>
-                      </div>
-                    ))}
-                    {!activeBatch.files?.length && <div className="detail-empty">No document details available.</div>}
-                  </div>
-                  <div className="review-section">
-                    <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className={validation?.posting ? "posted-pill" : "not-posted-pill"}>{validation?.posting ? "POSTED" : "NOT POSTED"}</span></div>
-                    <div className="review-toolbar"><label htmlFor="review-filter">Show rows</label><select id="review-filter" value={reviewFilter} onChange={(event) => void changeReviewFilter(event.target.value)}><option value="all">All rows</option><option value="needs_review">Needs review</option><option value="clear">No parser warnings</option></select><span>{recordPage?.total ?? 0} rows</span></div>
-                    <div className="readiness-bar">
-                      <button className="subtle-button" onClick={() => void checkReadiness()} disabled={busy || reviewBusy || postingInFlight}>Check readiness</button>
-                      {!validation?.posting && <button className="primary-button" onClick={() => void postBatch()} disabled={busy || reviewBusy || !canPost(validation, postingInFlight)}>{postingInFlight ? <><span className="spinner" /> Posting…</> : "Post to ledger"}</button>}
-                      {validation && <span className={validation.posting ? "readiness-posted" : validation.ready ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
-                    </div>
-                    {postingMessage && <div className="notice account-notice">{postingMessage}</div>}
-                    {postingProblems.length > 0 && (
-                      <ul className="readiness-list">
-                        {postingProblems.slice(0, 5).map((row) => <li key={row.record_id}><button className="subtle-button" onClick={() => void openRecord(row.record_id)}>{row.source_locator}</button> {row.text}</li>)}
-                        {postingProblems.length > 5 && <li>…and {postingProblems.length - 5} more rows.</li>}
-                      </ul>
-                    )}
-                    {validation?.posting && (
-                      <details className="posted-ids"><summary>Transaction IDs ({validation.posting.transaction_ids.length})</summary><code>{validation.posting.transaction_ids.join("\n")}</code></details>
-                    )}
-                    {validation && validation.rows.length > 0 && (
-                      <ul className="readiness-list">
-                        {validation.rows.slice(0, 5).map((row) => <li key={row.record_id}><button className="subtle-button" onClick={() => void openRecord(row.record_id)}>{row.source_locator}</button> {row.findings.map((finding) => finding.message).join(" ")}</li>)}
-                        {validation.counts.needs_attention > 5 && <li>…and {validation.counts.needs_attention - 5} more rows.</li>}
-                      </ul>
-                    )}
-                    <div className="record-list">
-                      {(recordPage?.items ?? []).map((record) => {
-                        const isDebit = record.debit_minor !== null;
-                        const minor = record.debit_minor ?? record.credit_minor;
-                        const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.effective.currency ?? "currency unknown"}`;
-                        return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
-                          <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
-                          <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)} · {taxSummary(record.tax)}</small></span>
-                          <span className="record-amount">{amount}</span>
-                          <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{record.needs_review ? record.review_reasons.map((reason) => reason.replace(/_/g, " ")).join(", ") : "No parser warnings"}</span>
-                          <span className={`review-badge ${record.review.status === "excluded" ? "clear-review" : record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
-                        </button>;
-                      })}
-                      {!recordPage?.items.length && <div className="detail-empty">No staged rows match this filter.</div>}
-                    </div>
-                    <div className="pagination-row"><span>Page {recordPage?.page ?? 1} of {Math.max(1, Math.ceil((recordPage?.total ?? 0) / (recordPage?.page_size ?? 25)))}</span><div><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber - 1)} disabled={recordPageNumber <= 1}>Previous</button><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber + 1)} disabled={!recordPage || recordPageNumber * recordPage.page_size >= recordPage.total}>Next</button></div></div>
-                    {selectedRecord && <section className="evidence-card"><div className="evidence-heading"><div><span className="eyebrow">SOURCE EVIDENCE</span><h4>{selectedRecord.file_name} · {selectedRecord.source_locator}</h4></div><span className={`status-pill status-${selectedRecord.source_status}`}>{selectedRecord.source_status === "available" ? "Source hash verified" : `Source ${selectedRecord.source_status}`}</span></div><p className="evidence-text">{selectedRecord.extracted_text || "No source text was extracted for this record."}</p>{!!selectedRecord.interpretation_notes?.length && <ul className="interpretation-notes" aria-label="How this row was read">{selectedRecord.interpretation_notes.map((note) => <li key={note}>{note}</li>)}</ul>}<div className="evidence-meta"><span>Method: {selectedRecord.extraction_method}</span><span>SHA-256: {selectedRecord.sha256}</span><span>Document ID: {selectedRecord.document_id}</span></div><details><summary>Raw source values</summary><pre>{JSON.stringify(selectedRecord.raw_source_values, null, 2)}</pre></details></section>}
-                    {selectedRecord && reviewForm && (() => {
-                      const locked = selectedRecord.review.status === "posted" || !!validation?.posting || reviewBusy || postingInFlight;
-                      const excluded = selectedRecord.review.status === "excluded";
-                      const active = visibleAccounts.filter((item) => item.is_active);
-                      const needsOverlap = selectedRecord.findings.some((f) => f.code === "overlap_unconfirmed") || selectedRecord.review.overlap_confirmed;
-                      const needsCrossScope = selectedRecord.review_reasons.includes("cross_scope_duplicate");
-                      const staged = selectedRecord.effective;
-                      return <section className="review-card">
-                        <div className="evidence-heading"><div><span className="eyebrow">REVIEW AND CORRECT</span><h4>{selectedRecord.review.status === "posted" ? "Posted to the ledger" : excluded ? "Excluded from posting" : selectedRecord.eligible ? "Ready for posting" : "Needs attention"}</h4></div><span className={selectedRecord.review.status === "posted" ? "posted-pill" : "not-posted-pill"}>{selectedRecord.review.status === "posted" ? "POSTED" : "NOT POSTED"}</span></div>
-                        {selectedRecord.findings.length > 0 && <ul className="finding-list">{selectedRecord.findings.map((finding) => <li key={finding.code}>{finding.message}</li>)}</ul>}
-                        <p className="review-hint">Leave a field empty to keep the value read from the file{staged.amount_minor !== null ? ` (amount ${formatMinor(staged.amount_minor)})` : ""}. The original extraction is never changed.</p>
-                        <div className="account-form">
-                          <label>Account<select value={reviewForm.account_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, account_id: event.target.value })}>
-                            <option value="">{selectedRecord.review.account_source === "statement" ? `Matched by number: ${selectedRecord.review.account_name}` : "No account"}</option>
-                            {active.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
-                            {reviewForm.account_id && !active.some((item) => item.id === reviewForm.account_id) && <option value={reviewForm.account_id}>{selectedRecord.review.account_name ?? "Assigned account"} (inactive)</option>}
-                          </select></label>
-                          <label>Category<select value={reviewForm.category_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, category_id: event.target.value })}>
-                            <option value="">{selectedRecord.category.source === "rule" ? `Vendor rule: ${selectedRecord.category.name}` : "Uncategorized"}</option>
-                            {visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                            {reviewForm.category_id && !visibleCategories.some((item) => item.id === reviewForm.category_id && item.is_active) && <option value={reviewForm.category_id}>{selectedRecord.category.name ?? "Chosen category"} (inactive)</option>}
-                          </select></label>
-                          <label>Tax<select value={reviewForm.tax_category_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, tax_category_id: event.target.value })}>
-                            <option value="">Undetermined (no HST calculated)</option>
-                            {visibleTaxCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name} — {item.label}</option>)}
-                            {reviewForm.tax_category_id && !visibleTaxCategories.some((item) => item.id === reviewForm.tax_category_id && item.is_active) && <option value={reviewForm.tax_category_id}>{selectedRecord.tax.name ?? "Chosen tax category"} (inactive)</option>}
-                          </select></label>
-                          <label>Date<input value={reviewForm.transaction_date} placeholder={selectedRecord.transaction_date ?? "YYYY-MM-DD"} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, transaction_date: event.target.value })} /></label>
-                          <label>Description<input value={reviewForm.description} placeholder={selectedRecord.description ?? ""} maxLength={500} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, description: event.target.value })} /></label>
-                          <label>Direction<select value={reviewForm.direction} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, direction: event.target.value as ReviewForm["direction"] })}><option value="">From file{staged.direction ? ` (${staged.direction})` : ""}</option><option value="debit">Money out (debit)</option><option value="credit">Money in (credit)</option></select></label>
-                          <label>Amount<input value={reviewForm.amount} placeholder="0.00" inputMode="decimal" disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, amount: event.target.value })} /></label>
-                          <label>Currency<select value={reviewForm.currency} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, currency: event.target.value })}><option value="">{selectedRecord.currency ? `From file (${selectedRecord.currency})` : selectedRecord.currency_source === "account" ? `From account (${selectedRecord.effective.currency})` : selectedRecord.currency_source === "default" ? `Default (${selectedRecord.effective.currency})` : "Not stated"}</option>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
-                        </div>
-                        {[accountSourceText(selectedRecord), currencySourceText(selectedRecord)].filter(Boolean).map((text) => <p className="review-hint" key={text}>{text}</p>)}
-                        {selectedRecord.account_identifier && !selectedRecord.review.account_source && !locked && !accountWithNumber(visibleAccounts, selectedRecord.account_identifier) && (
-                          <div className="row-account" role="group" aria-label="Account printed on this statement">
-                            <p className="review-hint"><strong>Account number on the statement: {selectedRecord.account_identifier}</strong>. No registered account has this number. Register it, or add the number to an existing account; every row printed with it is then matched.</p>
-                            <div className="account-form">
-                              <label>Add to existing account<select value={rowAccount.link_to} onChange={(event) => setRowAccount({ ...rowAccount, link_to: event.target.value })}>
-                                <option value="">No, register a new account</option>
-                                {visibleAccounts.filter((item) => item.is_active && !item.account_number).map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
-                              </select></label>
-                              {!rowAccount.link_to && <>
-                                <label>Name<input value={rowAccount.name} maxLength={80} placeholder="e.g. Mastercard" onChange={(event) => setRowAccount({ ...rowAccount, name: event.target.value })} /></label>
-                                <label>Type<select value={rowAccount.account_type} onChange={(event) => setRowAccount({ ...rowAccount, account_type: event.target.value as AccountType })}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
-                                <label>Currency<select value={rowAccount.currency} onChange={(event) => setRowAccount({ ...rowAccount, currency: event.target.value })}>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
-                              </>}
-                              <button className="primary-button" onClick={() => void saveRowAccount()} disabled={reviewBusy}>{rowAccount.link_to ? "Add number to account" : "Register account"}</button>
-                            </div>
-                          </div>
-                        )}
-                        <p className="review-hint tax-explanation">{selectedRecord.tax.explanation}</p>
-                        <label className="remember-category">
-                          <input type="checkbox" checked={rememberCategory} disabled={locked || !reviewForm.category_id} onChange={(event) => setRememberCategory(event.target.checked)} />
-                          Remember for this description (rows with exactly the same description get this category unless you choose another)
-                        </label>
-                        <div className="review-actions">
-                          <button className="primary-button" onClick={() => void saveReview()} disabled={locked}>Save</button>
-                          {needsOverlap && !selectedRecord.review.overlap_confirmed && <button className="subtle-button" onClick={() => void saveReview({ overlap_confirmed: true })} disabled={locked}>Confirm it is a separate transaction</button>}
-                          {needsCrossScope && !selectedRecord.review.cross_scope_confirmed && <button className="subtle-button" onClick={() => void saveReview({ cross_scope_confirmed: true })} disabled={locked}>Confirm it belongs to this scope</button>}
-                          <button className="subtle-button" onClick={() => void saveReview({ excluded: !excluded })} disabled={locked}>{excluded ? "Include in posting" : "Exclude from posting"}</button>
-                        </div>
-                        {reviewMessage && <div className="notice account-notice">{reviewMessage}</div>}
-                      </section>;
-                    })()}
-                  </div>
-                  <div className="review-section overlap-section"><div className="review-section-heading"><div><span className="eyebrow">DUPLICATE REVIEW</span><h3>Possible overlapping transactions</h3></div><span>{overlaps.length} candidates</span></div>{overlaps.length ? overlaps.map((overlap) => <div className="overlap-row" key={overlap.candidate_id}><div><strong>{overlap.record_file_name} · {overlap.record_locator}</strong><small>Matches {overlap.other_file_name} · {overlap.other_locator}</small><small>{overlap.match_reason.replace(/_/g, " ")}</small></div><button className="subtle-button" onClick={() => void openRecord(overlap.record_id)}>Inspect first row</button><button className="subtle-button" onClick={() => void openRecord(overlap.other_record_id)}>Inspect match</button></div>) : <div className="detail-empty">No overlap candidates in this batch.</div>}</div>
-                </>
-              ) : <div className="detail-empty detail-placeholder">Select an import to view its document status and extraction summary.</div>}
+                </div>
+              ))}
             </div>
-          </div>
-        </section>
+            <div className="file-list-title">VENDOR RULES <span>{visibleRules.filter((rule) => rule.is_active).length}</span></div>
+            <div className="account-list">
+              {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
+                <div className="account-row" key={rule.id}>
+                  <span className="account-name"><strong>“{rule.match_text}”</strong><small>→ {rule.category_name}{rule.category_active ? "" : " (category inactive: rule not applied)"}</small></span>
+                  <button className="subtle-button" onClick={() => void retireRule(rule)} disabled={categoryBusy}>Stop applying</button>
+                </div>
+              ))}
+            </div>
+          </section>
 
-        <section className="register-section" id="transaction-register">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER</span><h2>Transaction register</h2></div>
-            <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
-          </div>
-          <p className="accounts-intro">Read-only. Posted transactions, newest first, exactly as stored. “—” means the value has not been established; HST is never estimated.</p>
-          {registerMessage && <div className={`detail-empty ${visibleRegister.error ? "register-error" : ""}`}>{registerMessage}</div>}
-          {!!visibleRegister.data?.items.length && (
-            <div className="register-scroll" role="region" aria-label="Transaction register" tabIndex={0}>
-              <table className="register-table">
-                <thead><tr>{REGISTER_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
-                <tbody>
-                  {visibleRegister.data.items.map((item) => (
-                    <tr key={item.id}>{toRegisterRow(item).map((cell, index) => <td key={index} className={index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}</tr>
-                  ))}
-                </tbody>
-              </table>
+          <section className="accounts-section categories-section">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · TAX CATEGORIES</span><h2>Tax categories</h2></div>
             </div>
-          )}
-          <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
-          <div className="export-panel">
-            <h3 className="transfer-heading">Export CSV</h3>
-            <p className="accounts-intro">Saves the posted register as a CSV file: the same 12 columns in the same order, oldest first, one currency per file. Amounts are exact; a value that has not been established is left empty, never written as 0. The same selection always produces the same file, and its SHA-256 is shown so the copy can be checked.</p>
-            <div className="summary-filter">
-              <label>From<input type="date" aria-label="Export from date" value={exportRange.from} onChange={(e) => setExportRange({ ...exportRange, from: e.target.value })} /></label>
-              <label>To<input type="date" aria-label="Export to date" value={exportRange.to} onChange={(e) => setExportRange({ ...exportRange, to: e.target.value })} /></label>
-              {(visibleExportPreview?.currencies.length ?? 0) > 1 && (
-                <label>Currency<select aria-label="Export currency" value={exportChosenCurrency} onChange={(e) => setExportChosenCurrency(e.target.value)}>
-                  <option value="">Choose…</option>
-                  {visibleExportPreview!.currencies.map((c) => <option key={c.currency} value={c.currency}>{`${c.currency} (${c.row_count})`}</option>)}
-                </select></label>
+            <p className="accounts-intro">Choose a tax category while reviewing a row to calculate its HST. "HST included" splits the statement amount at the rate you enter here (no rate is assumed). Zero-rated and exempt mean no HST. Rows without a tax category stay undetermined; nothing is calculated for them.</p>
+            <div className="account-form">
+              <label>Name<input value={newTax.name} maxLength={80} placeholder="e.g. HST 13% (Ontario)" onChange={(event) => setNewTax({ ...newTax, name: event.target.value })} disabled={!serviceOnline || taxBusy} /></label>
+              <label>Treatment<select value={newTax.treatment} onChange={(event) => setNewTax({ ...newTax, treatment: event.target.value as TaxTreatment })} disabled={!serviceOnline || taxBusy}>{TAX_TREATMENTS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+              <label>Rate %<input value={newTax.treatment === "included" ? newTax.rate : ""} inputMode="decimal" placeholder={newTax.treatment === "included" ? "e.g. 13" : "No rate"} onChange={(event) => setNewTax({ ...newTax, rate: event.target.value })} disabled={!serviceOnline || taxBusy || newTax.treatment !== "included"} /></label>
+              <button className="primary-button" onClick={() => void addTaxCategory()} disabled={!serviceOnline || taxBusy || !selectedScope}>Add tax category</button>
+            </div>
+            {taxMessage && <div className="notice account-notice">{taxMessage}</div>}
+            <div className="account-list">
+              {visibleTaxCategories.length === 0 ? (
+                <div className="detail-empty">{taxLoading && serviceOnline ? "Loading tax categories…" : "No tax categories in this scope yet."}</div>
+              ) : visibleTaxCategories.map((item) => (
+                <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
+                  {editingTax?.id === item.id ? (
+                    <>
+                      <input value={editingTax.name} maxLength={80} aria-label="Tax category name" onChange={(event) => setEditingTax({ ...editingTax, name: event.target.value })} />
+                      <button className="subtle-button" onClick={() => void saveTaxName()} disabled={taxBusy}>Save</button>
+                      <button className="subtle-button" onClick={() => setEditingTax(null)} disabled={taxBusy}>Cancel</button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="account-name"><strong>{item.name}</strong><small>{item.label}</small></span>
+                      <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
+                      {item.is_active && <button className="subtle-button" onClick={() => setEditingTax({ id: item.id, name: item.name })} disabled={taxBusy}>Rename</button>}
+                      {item.is_active && <button className="subtle-button" onClick={() => void retireTaxCategory(item)} disabled={taxBusy}>Deactivate</button>}
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+          </>}
+          {appView.tab === "preferences" && <>
+          <section className="accounts-section">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">ALL SCOPES · PREFERENCES</span><h2>Preferences</h2></div>
+            </div>
+            <div className="account-form default-currency">
+              <label>Default currency<select aria-label="Default currency" value={defaultCurrency} onChange={(event) => void changeDefaultCurrency(event.target.value)} disabled={!serviceOnline}>
+                <option value="">None (always ask)</option>
+                {CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
+              </select></label>
+              <p className="review-hint">Used only when a statement shows no currency and the row has no account. A row's account currency comes first. Applies to all scopes; posted transactions never change.</p>
+            </div>
+            {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
+          </section>
+          </>}
+          {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
+        </>}
+
+        {appView.view === "workspace" && <>
+          <section className="import-panel" id="imports">
+            <div className="panel-intro">
+              <div className="upload-illustration"><span>↥</span><i>PDF</i><i>CSV</i></div>
+              <div>
+                <div className="panel-title-row"><h2>Import from a folder</h2><span className="private-label">PRIVATE BY DEFAULT</span></div>
+                <p>Choose a folder. Supported files are inspected and hashed before parsing. Unsupported and executable files are rejected.</p>
+                <div className="format-list"><span>CSV</span><span>XLS</span><span>XLSX</span><span>PDF</span><span>JPEG</span></div>
+              </div>
+            </div>
+            <div className="panel-action">
+              <button className="primary-button" onClick={() => void chooseFolder()} disabled={busy || !serviceOnline || !selectedScope}>
+                {busy ? <><span className="spinner" /> Working…</> : <>Choose folder <span>→</span></>}
+              </button>
+              <small>Files remain on this computer.</small>
+            </div>
+          </section>
+
+          {importPreview && importPreview.scope_id === scopeId && (
+            <section className="import-confirm" aria-label="Confirm import">
+              <span className="eyebrow">CONFIRM IMPORT · {selectedScope?.name?.toUpperCase() ?? "SCOPE"}</span>
+              <h3>Import this folder?</h3>
+              <div className="import-confirm-path"><span>Folder</span><code>{importPreview.folder}</code></div>
+              <p>{describePreview(importPreview)}. Starting the import reads these files and keeps a verified copy of each supported file in this app's evidence storage. Nothing has been read or copied yet.</p>
+              {previewProblem(importPreview) && <div className="notice error">{previewProblem(importPreview)}</div>}
+              {importPreview.large_folder && (
+                <label className="import-confirm-large">
+                  <input type="checkbox" checked={largeFolderAcknowledged} onChange={(event) => setLargeFolderAcknowledged(event.target.checked)} />
+                  This is a large folder ({importPreview.file_count} files). I checked that it is the folder I meant to import.
+                </label>
               )}
-              <button className="primary-button" onClick={() => void exportCsv()} disabled={!serviceOnline || exportBusy || !!exportRangeProblem || !visibleExportPreview?.row_count || !exportCurrency(visibleExportPreview, exportChosenCurrency)}>Export CSV…</button>
-            </div>
-            {exportRangeProblem && <div className="detail-empty register-error">{exportRangeProblem}</div>}
-            {!exportRangeProblem && serviceOnline && <div className={`detail-empty ${exportPreview.error && exportPreview.key === exportKey ? "register-error" : ""}`}>{exportPreview.error && exportPreview.key === exportKey ? `The export could not be checked: ${exportPreview.error}` : previewText(visibleExportPreview, exportCurrency(visibleExportPreview, exportChosenCurrency))}</div>}
-            {exportMessage && <div className="detail-empty export-result">{exportMessage}</div>}
-          </div>
-        </section>
+              <div className="review-actions">
+                <button className="primary-button" onClick={() => void startImport()} disabled={!canStartImport(importPreview, scopeId, busy, largeFolderAcknowledged)}>Start Import</button>
+                <button className="subtle-button" onClick={cancelImport} disabled={busy}>Cancel</button>
+              </div>
+            </section>
+          )}
 
-        <section className="register-section" id="transfers">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REVIEW</span><h2>Transfers</h2></div>
-            <button className="subtle-button" onClick={() => void transferLoader.current?.reload()} disabled={!serviceOnline || visibleTransfers.loading}>Refresh <span>↻</span></button>
-          </div>
-          <p className="accounts-intro">Possible transfers between this scope's own accounts: a withdrawal and a deposit in different accounts with the same currency and exactly the same amount, at most {visibleTransfers.data?.window_days ?? 3} days apart. Descriptions are not used to match. These are suggestions only: nothing is treated as a transfer until you confirm it, and posted transactions are never changed.</p>
-          {transferMessage && <div className="detail-empty">{transferMessage}</div>}
-          {transferStatusText && <div className={`detail-empty ${visibleTransfers.error ? "register-error" : ""}`}>{transferStatusText}</div>}
-          {!!visibleTransfers.data?.candidates.length && (
-            <div className="transfer-list" role="list" aria-label="Possible transfers">
-              {visibleTransfers.data.candidates.map((candidate) => (
-                <div className="transfer-row" role="listitem" key={`${candidate.out.transaction_id}:${candidate.in.transaction_id}`}>
-                  <div className="transfer-legs">
-                    <span>{`Out: ${legText(candidate.out)}`}</span>
-                    <span>{`In: ${legText(candidate.in)}`}</span>
+          {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
+
+          <section className="history-section">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">ACTIVITY</span><h2>Import history</h2></div>
+              <button className="subtle-button" onClick={() => void refresh()}>Refresh <span>↻</span></button>
+            </div>
+            <div className="history-layout">
+              <div className="history-list">
+                {visibleHistory.length === 0 && historyLoading && serviceOnline ? (
+                  <div className="empty-state"><div className="empty-icon">▤</div><strong>Loading imports…</strong><span>Reading this scope's import history.</span></div>
+                ) : visibleHistory.length === 0 ? (
+                  <div className="empty-state"><div className="empty-icon">▤</div><strong>No imports yet</strong><span>Choose a statement folder to start a local import.</span></div>
+                ) : visibleHistory.map((batch) => (
+                  <button className={`history-card ${activeBatch?.id === batch.id ? "selected" : ""}`} key={batch.id} onClick={() => void openBatch(batch.id)}>
+                    <span className="history-symbol">▤</span>
+                    <span className="history-main"><strong>{folderName(batch.selected_folder)}</strong><small>{batch.scope_name ?? scopes.find((scope) => scope.id === batch.scope_id)?.name ?? "Accounting scope"} · {new Date(batch.created_at).toLocaleString()}</small></span>
+                    <span className={`status-pill status-${batch.status}`}>{batch.status}</span>
+                    <span className="history-count">{batch.file_count} files</span>
+                  </button>
+                ))}
+              </div>
+              <div className="detail-panel">
+                {activeBatch ? (
+                  <>
+                    <div className="detail-heading"><div><span className="eyebrow">BATCH DETAILS</span><h3>{folderName(activeBatch.selected_folder)}</h3></div><span className={`status-pill status-${activeBatch.status}`}>{activeBatch.status}</span></div>
+                    <div className="summary-grid">
+                      <div><strong>{activeBatch.file_count}</strong><span>Files scanned</span></div>
+                      <div><strong>{(activeBatch.counts?.parsed ?? 0) + (activeBatch.counts?.review ?? 0)}</strong><span>Files processed</span></div>
+                      <div><strong>{activeBatch.counts?.review ?? 0}</strong><span>Files needing review</span></div>
+                      <div><strong>{activeBatch.record_count}</strong><span>Staged rows</span></div>
+                      <div><strong>{activeBatch.counts?.duplicate ?? 0}</strong><span>Duplicates</span></div>
+                      <div><strong>{activeBatch.overlap_candidate_count ?? 0}</strong><span>Possible overlaps</span></div>
+                    </div>
+                    {validation?.posting
+                      ? <div className="staging-notice posted-notice"><span>✓</span> Posted to the ledger on {new Date(validation.posting.posted_at).toLocaleString()}: {validation.posting.posted_count} transactions{validation.posting.excluded_count ? `, ${validation.posting.excluded_count} excluded rows not posted` : ""}.</div>
+                      : <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing in this import has been posted to accounting transactions yet.</div>}
+                    {!!activeBatch.retryable_file_count && (
+                      <div className="retry-row"><span>{activeBatch.retryable_file_count} failed file(s) can be retried.</span><button className="subtle-button" onClick={() => void retryFailedFiles()} disabled={busy}>Retry failed files</button></div>
+                    )}
+                    <div className="file-list-title">SOURCE DOCUMENTS <span>{documents.length}</span></div>
+                    <div className="file-list">
+                      {(activeBatch.files ?? []).map((file) => (
+                        <div className="file-row" key={file.id}>
+                          <span className="file-type">{file.detected_format?.toUpperCase() ?? "FILE"}</span>
+                          <span className="file-name"><strong>{file.relative_path}</strong>{file.record_count > 0 && <small>{file.record_count} staged rows</small>}{documents.find((document) => document.batch_file_id === file.id)?.sha256 && <small>SHA-256: {documents.find((document) => document.batch_file_id === file.id)?.sha256}</small>}{file.error_code && <small className="file-error">{file.error_message ?? file.error_code.replace(/_/g, " ")}</small>}</span>
+                          <span className={`status-pill status-${file.status}`}>{file.status}</span>
+                        </div>
+                      ))}
+                      {!activeBatch.files?.length && <div className="detail-empty">No document details available.</div>}
+                    </div>
+                    <div className="review-section">
+                      <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className={validation?.posting ? "posted-pill" : "not-posted-pill"}>{validation?.posting ? "POSTED" : "NOT POSTED"}</span></div>
+                      <div className="review-toolbar"><label htmlFor="review-filter">Show rows</label><select id="review-filter" value={reviewFilter} onChange={(event) => void changeReviewFilter(event.target.value)}><option value="all">All rows</option><option value="needs_review">Needs review</option><option value="clear">No parser warnings</option></select><span>{recordPage?.total ?? 0} rows</span></div>
+                      <div className="readiness-bar">
+                        <button className="subtle-button" onClick={() => void checkReadiness()} disabled={busy || reviewBusy || postingInFlight}>Check readiness</button>
+                        {!validation?.posting && <button className="primary-button" onClick={() => void postBatch()} disabled={busy || reviewBusy || !canPost(validation, postingInFlight)}>{postingInFlight ? <><span className="spinner" /> Posting…</> : "Post to ledger"}</button>}
+                        {validation && <span className={validation.posting ? "readiness-posted" : validation.ready ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
+                      </div>
+                      {postingMessage && <div className="notice account-notice">{postingMessage}</div>}
+                      {postingProblems.length > 0 && (
+                        <ul className="readiness-list">
+                          {postingProblems.slice(0, 5).map((row) => <li key={row.record_id}><button className="subtle-button" onClick={() => void openRecord(row.record_id)}>{row.source_locator}</button> {row.text}</li>)}
+                          {postingProblems.length > 5 && <li>…and {postingProblems.length - 5} more rows.</li>}
+                        </ul>
+                      )}
+                      {validation?.posting && (
+                        <details className="posted-ids"><summary>Transaction IDs ({validation.posting.transaction_ids.length})</summary><code>{validation.posting.transaction_ids.join("\n")}</code></details>
+                      )}
+                      {validation && validation.rows.length > 0 && (
+                        <ul className="readiness-list">
+                          {validation.rows.slice(0, 5).map((row) => <li key={row.record_id}><button className="subtle-button" onClick={() => void openRecord(row.record_id)}>{row.source_locator}</button> {row.findings.map((finding) => finding.message).join(" ")}</li>)}
+                          {validation.counts.needs_attention > 5 && <li>…and {validation.counts.needs_attention - 5} more rows.</li>}
+                        </ul>
+                      )}
+                      <div className="record-list">
+                        {(recordPage?.items ?? []).map((record) => {
+                          const isDebit = record.debit_minor !== null;
+                          const minor = record.debit_minor ?? record.credit_minor;
+                          const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.effective.currency ?? "currency unknown"}`;
+                          return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
+                            <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
+                            <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)} · {taxSummary(record.tax)}</small></span>
+                            <span className="record-amount">{amount}</span>
+                            <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{record.needs_review ? record.review_reasons.map((reason) => reason.replace(/_/g, " ")).join(", ") : "No parser warnings"}</span>
+                            <span className={`review-badge ${record.review.status === "excluded" ? "clear-review" : record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
+                          </button>;
+                        })}
+                        {!recordPage?.items.length && <div className="detail-empty">No staged rows match this filter.</div>}
+                      </div>
+                      <div className="pagination-row"><span>Page {recordPage?.page ?? 1} of {Math.max(1, Math.ceil((recordPage?.total ?? 0) / (recordPage?.page_size ?? 25)))}</span><div><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber - 1)} disabled={recordPageNumber <= 1}>Previous</button><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber + 1)} disabled={!recordPage || recordPageNumber * recordPage.page_size >= recordPage.total}>Next</button></div></div>
+                      {selectedRecord && <section className="evidence-card"><div className="evidence-heading"><div><span className="eyebrow">SOURCE EVIDENCE</span><h4>{selectedRecord.file_name} · {selectedRecord.source_locator}</h4></div><span className={`status-pill status-${selectedRecord.source_status}`}>{selectedRecord.source_status === "available" ? "Source hash verified" : `Source ${selectedRecord.source_status}`}</span></div><p className="evidence-text">{selectedRecord.extracted_text || "No source text was extracted for this record."}</p>{!!selectedRecord.interpretation_notes?.length && <ul className="interpretation-notes" aria-label="How this row was read">{selectedRecord.interpretation_notes.map((note) => <li key={note}>{note}</li>)}</ul>}<div className="evidence-meta"><span>Method: {selectedRecord.extraction_method}</span><span>SHA-256: {selectedRecord.sha256}</span><span>Document ID: {selectedRecord.document_id}</span></div><details><summary>Raw source values</summary><pre>{JSON.stringify(selectedRecord.raw_source_values, null, 2)}</pre></details></section>}
+                      {selectedRecord && reviewForm && (() => {
+                        const locked = selectedRecord.review.status === "posted" || !!validation?.posting || reviewBusy || postingInFlight;
+                        const excluded = selectedRecord.review.status === "excluded";
+                        const active = visibleAccounts.filter((item) => item.is_active);
+                        const needsOverlap = selectedRecord.findings.some((f) => f.code === "overlap_unconfirmed") || selectedRecord.review.overlap_confirmed;
+                        const needsCrossScope = selectedRecord.review_reasons.includes("cross_scope_duplicate");
+                        const staged = selectedRecord.effective;
+                        return <section className="review-card">
+                          <div className="evidence-heading"><div><span className="eyebrow">REVIEW AND CORRECT</span><h4>{selectedRecord.review.status === "posted" ? "Posted to the ledger" : excluded ? "Excluded from posting" : selectedRecord.eligible ? "Ready for posting" : "Needs attention"}</h4></div><span className={selectedRecord.review.status === "posted" ? "posted-pill" : "not-posted-pill"}>{selectedRecord.review.status === "posted" ? "POSTED" : "NOT POSTED"}</span></div>
+                          {selectedRecord.findings.length > 0 && <ul className="finding-list">{selectedRecord.findings.map((finding) => <li key={finding.code}>{finding.message}</li>)}</ul>}
+                          <p className="review-hint">Leave a field empty to keep the value read from the file{staged.amount_minor !== null ? ` (amount ${formatMinor(staged.amount_minor)})` : ""}. The original extraction is never changed.</p>
+                          <div className="account-form">
+                            <label>Account<select value={reviewForm.account_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, account_id: event.target.value })}>
+                              <option value="">{selectedRecord.review.account_source === "statement" ? `Matched by number: ${selectedRecord.review.account_name}` : "No account"}</option>
+                              {active.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
+                              {reviewForm.account_id && !active.some((item) => item.id === reviewForm.account_id) && <option value={reviewForm.account_id}>{selectedRecord.review.account_name ?? "Assigned account"} (inactive)</option>}
+                            </select></label>
+                            <label>Category<select value={reviewForm.category_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, category_id: event.target.value })}>
+                              <option value="">{selectedRecord.category.source === "rule" ? `Vendor rule: ${selectedRecord.category.name}` : "Uncategorized"}</option>
+                              {visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                              {reviewForm.category_id && !visibleCategories.some((item) => item.id === reviewForm.category_id && item.is_active) && <option value={reviewForm.category_id}>{selectedRecord.category.name ?? "Chosen category"} (inactive)</option>}
+                            </select></label>
+                            <label>Tax<select value={reviewForm.tax_category_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, tax_category_id: event.target.value })}>
+                              <option value="">Undetermined (no HST calculated)</option>
+                              {visibleTaxCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name} — {item.label}</option>)}
+                              {reviewForm.tax_category_id && !visibleTaxCategories.some((item) => item.id === reviewForm.tax_category_id && item.is_active) && <option value={reviewForm.tax_category_id}>{selectedRecord.tax.name ?? "Chosen tax category"} (inactive)</option>}
+                            </select></label>
+                            <label>Date<input value={reviewForm.transaction_date} placeholder={selectedRecord.transaction_date ?? "YYYY-MM-DD"} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, transaction_date: event.target.value })} /></label>
+                            <label>Description<input value={reviewForm.description} placeholder={selectedRecord.description ?? ""} maxLength={500} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, description: event.target.value })} /></label>
+                            <label>Direction<select value={reviewForm.direction} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, direction: event.target.value as ReviewForm["direction"] })}><option value="">From file{staged.direction ? ` (${staged.direction})` : ""}</option><option value="debit">Money out (debit)</option><option value="credit">Money in (credit)</option></select></label>
+                            <label>Amount<input value={reviewForm.amount} placeholder="0.00" inputMode="decimal" disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, amount: event.target.value })} /></label>
+                            <label>Currency<select value={reviewForm.currency} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, currency: event.target.value })}><option value="">{selectedRecord.currency ? `From file (${selectedRecord.currency})` : selectedRecord.currency_source === "account" ? `From account (${selectedRecord.effective.currency})` : selectedRecord.currency_source === "default" ? `Default (${selectedRecord.effective.currency})` : "Not stated"}</option>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+                          </div>
+                          {[accountSourceText(selectedRecord), currencySourceText(selectedRecord)].filter(Boolean).map((text) => <p className="review-hint" key={text}>{text}</p>)}
+                          {selectedRecord.account_identifier && !selectedRecord.review.account_source && !locked && !accountWithNumber(visibleAccounts, selectedRecord.account_identifier) && (
+                            <div className="row-account" role="group" aria-label="Account printed on this statement">
+                              <p className="review-hint"><strong>Account number on the statement: {selectedRecord.account_identifier}</strong>. No registered account has this number. Register it, or add the number to an existing account; every row printed with it is then matched.</p>
+                              <div className="account-form">
+                                <label>Add to existing account<select value={rowAccount.link_to} onChange={(event) => setRowAccount({ ...rowAccount, link_to: event.target.value })}>
+                                  <option value="">No, register a new account</option>
+                                  {visibleAccounts.filter((item) => item.is_active && !item.account_number).map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
+                                </select></label>
+                                {!rowAccount.link_to && <>
+                                  <label>Name<input value={rowAccount.name} maxLength={80} placeholder="e.g. Mastercard" onChange={(event) => setRowAccount({ ...rowAccount, name: event.target.value })} /></label>
+                                  <label>Type<select value={rowAccount.account_type} onChange={(event) => setRowAccount({ ...rowAccount, account_type: event.target.value as AccountType })}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
+                                  <label>Currency<select value={rowAccount.currency} onChange={(event) => setRowAccount({ ...rowAccount, currency: event.target.value })}>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+                                </>}
+                                <button className="primary-button" onClick={() => void saveRowAccount()} disabled={reviewBusy}>{rowAccount.link_to ? "Add number to account" : "Register account"}</button>
+                              </div>
+                            </div>
+                          )}
+                          <p className="review-hint tax-explanation">{selectedRecord.tax.explanation}</p>
+                          <label className="remember-category">
+                            <input type="checkbox" checked={rememberCategory} disabled={locked || !reviewForm.category_id} onChange={(event) => setRememberCategory(event.target.checked)} />
+                            Remember for this description (rows with exactly the same description get this category unless you choose another)
+                          </label>
+                          <p className="review-hint"><a href={settingsHash("categories")}>Manage categories and vendor rules in Settings</a></p>
+                          <div className="review-actions">
+                            <button className="primary-button" onClick={() => void saveReview()} disabled={locked}>Save</button>
+                            {needsOverlap && !selectedRecord.review.overlap_confirmed && <button className="subtle-button" onClick={() => void saveReview({ overlap_confirmed: true })} disabled={locked}>Confirm it is a separate transaction</button>}
+                            {needsCrossScope && !selectedRecord.review.cross_scope_confirmed && <button className="subtle-button" onClick={() => void saveReview({ cross_scope_confirmed: true })} disabled={locked}>Confirm it belongs to this scope</button>}
+                            <button className="subtle-button" onClick={() => void saveReview({ excluded: !excluded })} disabled={locked}>{excluded ? "Include in posting" : "Exclude from posting"}</button>
+                          </div>
+                          {reviewMessage && <div className="notice account-notice">{reviewMessage}</div>}
+                        </section>;
+                      })()}
+                    </div>
+                    <div className="review-section overlap-section"><div className="review-section-heading"><div><span className="eyebrow">DUPLICATE REVIEW</span><h3>Possible overlapping transactions</h3></div><span>{overlaps.length} candidates</span></div>{overlaps.length ? overlaps.map((overlap) => <div className="overlap-row" key={overlap.candidate_id}><div><strong>{overlap.record_file_name} · {overlap.record_locator}</strong><small>Matches {overlap.other_file_name} · {overlap.other_locator}</small><small>{overlap.match_reason.replace(/_/g, " ")}</small></div><button className="subtle-button" onClick={() => void openRecord(overlap.record_id)}>Inspect first row</button><button className="subtle-button" onClick={() => void openRecord(overlap.other_record_id)}>Inspect match</button></div>) : <div className="detail-empty">No overlap candidates in this batch.</div>}</div>
+                  </>
+                ) : <div className="detail-empty detail-placeholder">Select an import to view its document status and extraction summary.</div>}
+              </div>
+            </div>
+          </section>
+
+          <section className="register-section" id="transaction-register">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER</span><h2>Transaction register</h2></div>
+              <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
+            </div>
+            <p className="accounts-intro">Read-only. Posted transactions, newest first, exactly as stored. “—” means the value has not been established; HST is never estimated.</p>
+            {registerMessage && <div className={`detail-empty ${visibleRegister.error ? "register-error" : ""}`}>{registerMessage}</div>}
+            {!!visibleRegister.data?.items.length && (
+              <div className="register-scroll" role="region" aria-label="Transaction register" tabIndex={0}>
+                <table className="register-table">
+                  <thead><tr>{REGISTER_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                  <tbody>
+                    {visibleRegister.data.items.map((item) => (
+                      <tr key={item.id}>{toRegisterRow(item).map((cell, index) => <td key={index} className={index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}</tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
+            <div className="export-panel">
+              <h3 className="transfer-heading">Export CSV</h3>
+              <p className="accounts-intro">Saves the posted register as a CSV file: the same 12 columns in the same order, oldest first, one currency per file. Amounts are exact; a value that has not been established is left empty, never written as 0. The same selection always produces the same file, and its SHA-256 is shown so the copy can be checked.</p>
+              <div className="summary-filter">
+                <label>From<input type="date" aria-label="Export from date" value={exportRange.from} onChange={(e) => setExportRange({ ...exportRange, from: e.target.value })} /></label>
+                <label>To<input type="date" aria-label="Export to date" value={exportRange.to} onChange={(e) => setExportRange({ ...exportRange, to: e.target.value })} /></label>
+                {(visibleExportPreview?.currencies.length ?? 0) > 1 && (
+                  <label>Currency<select aria-label="Export currency" value={exportChosenCurrency} onChange={(e) => setExportChosenCurrency(e.target.value)}>
+                    <option value="">Choose…</option>
+                    {visibleExportPreview!.currencies.map((c) => <option key={c.currency} value={c.currency}>{`${c.currency} (${c.row_count})`}</option>)}
+                  </select></label>
+                )}
+                <button className="primary-button" onClick={() => void exportCsv()} disabled={!serviceOnline || exportBusy || !!exportRangeProblem || !visibleExportPreview?.row_count || !exportCurrency(visibleExportPreview, exportChosenCurrency)}>Export CSV…</button>
+              </div>
+              {exportRangeProblem && <div className="detail-empty register-error">{exportRangeProblem}</div>}
+              {!exportRangeProblem && serviceOnline && <div className={`detail-empty ${exportPreview.error && exportPreview.key === exportKey ? "register-error" : ""}`}>{exportPreview.error && exportPreview.key === exportKey ? `The export could not be checked: ${exportPreview.error}` : previewText(visibleExportPreview, exportCurrency(visibleExportPreview, exportChosenCurrency))}</div>}
+              {exportMessage && <div className="detail-empty export-result">{exportMessage}</div>}
+            </div>
+          </section>
+
+          <section className="register-section" id="transfers">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REVIEW</span><h2>Transfers</h2></div>
+              <button className="subtle-button" onClick={() => void transferLoader.current?.reload()} disabled={!serviceOnline || visibleTransfers.loading}>Refresh <span>↻</span></button>
+            </div>
+            <p className="accounts-intro">Possible transfers between this scope's own accounts: a withdrawal and a deposit in different accounts with the same currency and exactly the same amount, at most {visibleTransfers.data?.window_days ?? 3} days apart. Descriptions are not used to match. These are suggestions only: nothing is treated as a transfer until you confirm it, and posted transactions are never changed.</p>
+            {transferMessage && <div className="detail-empty">{transferMessage}</div>}
+            {transferStatusText && <div className={`detail-empty ${visibleTransfers.error ? "register-error" : ""}`}>{transferStatusText}</div>}
+            {!!visibleTransfers.data?.candidates.length && (
+              <div className="transfer-list" role="list" aria-label="Possible transfers">
+                {visibleTransfers.data.candidates.map((candidate) => (
+                  <div className="transfer-row" role="listitem" key={`${candidate.out.transaction_id}:${candidate.in.transaction_id}`}>
+                    <div className="transfer-legs">
+                      <span>{`Out: ${legText(candidate.out)}`}</span>
+                      <span>{`In: ${legText(candidate.in)}`}</span>
+                    </div>
+                    <div className="transfer-facts"><strong>{amountText(candidate)}</strong><small>{gapText(candidate.days_apart)}</small>{candidate.ambiguous && <span className="transfer-ambiguous">Ambiguous: another pair also matches</span>}</div>
+                    <div className="transfer-actions">
+                      <button className="primary-button" aria-label={`Confirm transfer ${candidate.out.description} to ${candidate.in.description}`} onClick={() => void decideTransfer(candidate, "confirm")} disabled={!serviceOnline || transferBusy}>Confirm transfer</button>
+                      <button className="subtle-button" aria-label={`Not a transfer ${candidate.out.description} to ${candidate.in.description}`} onClick={() => void decideTransfer(candidate, "dismiss")} disabled={!serviceOnline || transferBusy}>Not a transfer</button>
+                    </div>
                   </div>
-                  <div className="transfer-facts"><strong>{amountText(candidate)}</strong><small>{gapText(candidate.days_apart)}</small>{candidate.ambiguous && <span className="transfer-ambiguous">Ambiguous: another pair also matches</span>}</div>
-                  <div className="transfer-actions">
-                    <button className="primary-button" aria-label={`Confirm transfer ${candidate.out.description} to ${candidate.in.description}`} onClick={() => void decideTransfer(candidate, "confirm")} disabled={!serviceOnline || transferBusy}>Confirm transfer</button>
-                    <button className="subtle-button" aria-label={`Not a transfer ${candidate.out.description} to ${candidate.in.description}`} onClick={() => void decideTransfer(candidate, "dismiss")} disabled={!serviceOnline || transferBusy}>Not a transfer</button>
+                ))}
+              </div>
+            )}
+            {([["Confirmed transfers", visibleTransfers.data?.confirmed ?? []], ["Marked as not a transfer", visibleTransfers.data?.dismissed ?? []]] as const).map(([title, links]) => links.length > 0 && (
+              <div className="transfer-list" role="list" aria-label={title} key={title}>
+                <h3 className="transfer-heading">{title}</h3>
+                {links.map((link) => (
+                  <div className="transfer-row" role="listitem" key={link.id}>
+                    <div className="transfer-legs"><span>{`Out: ${legText(link.out)}`}</span><span>{`In: ${legText(link.in)}`}</span></div>
+                    <div className="transfer-facts"><strong>{amountText(link)}</strong></div>
+                    <div className="transfer-actions"><button className="subtle-button" aria-label={`Undo ${title} ${link.out.description} to ${link.in.description}`} onClick={() => void undoTransfer(link)} disabled={!serviceOnline || transferBusy}>Undo</button></div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-          {([["Confirmed transfers", visibleTransfers.data?.confirmed ?? []], ["Marked as not a transfer", visibleTransfers.data?.dismissed ?? []]] as const).map(([title, links]) => links.length > 0 && (
-            <div className="transfer-list" role="list" aria-label={title} key={title}>
-              <h3 className="transfer-heading">{title}</h3>
-              {links.map((link) => (
-                <div className="transfer-row" role="listitem" key={link.id}>
-                  <div className="transfer-legs"><span>{`Out: ${legText(link.out)}`}</span><span>{`In: ${legText(link.in)}`}</span></div>
-                  <div className="transfer-facts"><strong>{amountText(link)}</strong></div>
-                  <div className="transfer-actions"><button className="subtle-button" aria-label={`Undo ${title} ${link.out.description} to ${link.in.description}`} onClick={() => void undoTransfer(link)} disabled={!serviceOnline || transferBusy}>Undo</button></div>
-                </div>
-              ))}
-            </div>
-          ))}
-        </section>
+                ))}
+              </div>
+            ))}
+          </section>
 
-        <section className="register-section" id="category-summary">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Category summary</h2></div>
-            <button className="subtle-button" onClick={() => void summaryLoader.current?.reload()} disabled={!serviceOnline || visibleSummary.loading}>Refresh <span>↻</span></button>
-          </div>
-          <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers you have confirmed are shown on their own row; transfers that are unconfirmed, or to accounts you have not registered, stay in the category rows, so these remain cash-flow totals, not income or expenses. Nothing here decides whether HST is recoverable.</p>
-          <div className="summary-filter">
-            <label>From<input type="date" aria-label="Summary from date" value={summaryRange.from} onChange={(e) => setSummaryRange({ ...summaryRange, from: e.target.value })} /></label>
-            <label>To<input type="date" aria-label="Summary to date" value={summaryRange.to} onChange={(e) => setSummaryRange({ ...summaryRange, to: e.target.value })} /></label>
-            <button className="primary-button" onClick={() => void summaryLoader.current?.show(summaryRange)} disabled={!serviceOnline || visibleSummary.loading || !!summaryRangeProblem}>Show summary</button>
-            <button className="subtle-button" onClick={() => { setSummaryRange({ from: "", to: "" }); void summaryLoader.current?.show({ from: "", to: "" }); }} disabled={!serviceOnline || visibleSummary.loading}>All dates</button>
-          </div>
-          {summaryRangeProblem && <div className="detail-empty register-error">{summaryRangeProblem}</div>}
-          {summaryMessage && <div className={`detail-empty ${visibleSummary.error ? "register-error" : ""}`}>{summaryMessage}</div>}
-          {!!visibleSummary.data?.transaction_count && (
-            <div className="summary-meta">{`Showing ${rangeLabel(visibleSummary.data)} · ${visibleSummary.data.transaction_count} posted transactions${visibleSummary.data.amount_unknown_count ? ` · ${visibleSummary.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
-          )}
-          {!!visibleSummary.data && !!candidateNotice(visibleSummary.data) && <div className="detail-empty summary-notice">{candidateNotice(visibleSummary.data)}</div>}
-          {visibleSummary.data?.currencies.map((group) => (
-            <div className="register-scroll summary-block" role="region" aria-label={`Category summary ${group.currency}`} tabIndex={0} key={group.currency}>
-              <table className="register-table summary-table">
-                <caption>{group.currency}</caption>
-                <thead><tr>{SUMMARY_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
-                <tbody>
-                  {group.categories.map((category) => (
-                    <tr key={category.category_id ?? "uncategorized"}>{toSummaryRow(category, group.currency, summaryCategoryLabel(category)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                  ))}
-                  {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
-                  <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                </tbody>
-              </table>
+          <section className="register-section" id="category-summary">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Category summary</h2></div>
+              <button className="subtle-button" onClick={() => void summaryLoader.current?.reload()} disabled={!serviceOnline || visibleSummary.loading}>Refresh <span>↻</span></button>
             </div>
-          ))}
-        </section>
-
-        <section className="register-section" id="period-summary">
-          <div className="section-heading-row">
-            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Period summary</h2></div>
-            <button className="subtle-button" onClick={() => void periodLoader.current?.reload()} disabled={!serviceOnline || visiblePeriod.loading}>Refresh <span>↻</span></button>
-          </div>
-          <p className="accounts-intro">The Category summary's figures by calendar month or year of the transaction date. Confirmed transfers are shown on their own row, and HST totals include only transactions whose tax is known. Unconfirmed transfers stay in their periods, so these remain cash-flow totals, not income or expenses. Months or years with no posted transactions are not listed.</p>
-          <div className="summary-filter">
-            <label>Group by<select aria-label="Group by" value={periodRange.period} onChange={(e) => setPeriodRange({ ...periodRange, period: e.target.value as Period })}>
-              <option value="month">Month</option>
-              <option value="year">Year</option>
-            </select></label>
-            <label>From<input type="date" aria-label="Period from date" value={periodRange.from} onChange={(e) => setPeriodRange({ ...periodRange, from: e.target.value })} /></label>
-            <label>To<input type="date" aria-label="Period to date" value={periodRange.to} onChange={(e) => setPeriodRange({ ...periodRange, to: e.target.value })} /></label>
-            <button className="primary-button" onClick={() => void periodLoader.current?.show(periodRange)} disabled={!serviceOnline || visiblePeriod.loading || !!periodRangeProblem}>Show periods</button>
-            <button className="subtle-button" aria-label="Period summary: all dates" onClick={() => { const all = { ...periodRange, from: "", to: "" }; setPeriodRange(all); void periodLoader.current?.show(all); }} disabled={!serviceOnline || visiblePeriod.loading}>All dates</button>
-          </div>
-          {periodRangeProblem && <div className="detail-empty register-error">{periodRangeProblem}</div>}
-          {periodMessage && <div className={`detail-empty ${visiblePeriod.error ? "register-error" : ""}`}>{periodMessage}</div>}
-          {!!visiblePeriod.data?.transaction_count && (
-            <div className="summary-meta">{`Showing ${visiblePeriod.data.period === "year" ? "years" : "months"} · ${rangeLabel(visiblePeriod.data)} · ${visiblePeriod.data.transaction_count} posted transactions${visiblePeriod.data.amount_unknown_count ? ` · ${visiblePeriod.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
-          )}
-          {!!visiblePeriod.data && !!candidateNotice(visiblePeriod.data, "period rows") && <div className="detail-empty summary-notice">{candidateNotice(visiblePeriod.data, "period rows")}</div>}
-          {visiblePeriod.data?.currencies.map((group) => (
-            <div className="register-scroll summary-block" role="region" aria-label={`Period summary ${group.currency}`} tabIndex={0} key={group.currency}>
-              <table className="register-table summary-table">
-                <caption>{group.currency}</caption>
-                <thead><tr>{PERIOD_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
-                <tbody>
-                  {group.periods.map((row) => (
-                    <tr key={row.period ?? "no-date"}>{toSummaryRow(row, group.currency, periodLabel(row.period)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                  ))}
-                  {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
-                  <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                </tbody>
-              </table>
+            <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers you have confirmed are shown on their own row; transfers that are unconfirmed, or to accounts you have not registered, stay in the category rows, so these remain cash-flow totals, not income or expenses. Nothing here decides whether HST is recoverable.</p>
+            <div className="summary-filter">
+              <label>From<input type="date" aria-label="Summary from date" value={summaryRange.from} onChange={(e) => setSummaryRange({ ...summaryRange, from: e.target.value })} /></label>
+              <label>To<input type="date" aria-label="Summary to date" value={summaryRange.to} onChange={(e) => setSummaryRange({ ...summaryRange, to: e.target.value })} /></label>
+              <button className="primary-button" onClick={() => void summaryLoader.current?.show(summaryRange)} disabled={!serviceOnline || visibleSummary.loading || !!summaryRangeProblem}>Show summary</button>
+              <button className="subtle-button" onClick={() => { setSummaryRange({ from: "", to: "" }); void summaryLoader.current?.show({ from: "", to: "" }); }} disabled={!serviceOnline || visibleSummary.loading}>All dates</button>
             </div>
-          ))}
-        </section>
+            {summaryRangeProblem && <div className="detail-empty register-error">{summaryRangeProblem}</div>}
+            {summaryMessage && <div className={`detail-empty ${visibleSummary.error ? "register-error" : ""}`}>{summaryMessage}</div>}
+            {!!visibleSummary.data?.transaction_count && (
+              <div className="summary-meta">{`Showing ${rangeLabel(visibleSummary.data)} · ${visibleSummary.data.transaction_count} posted transactions${visibleSummary.data.amount_unknown_count ? ` · ${visibleSummary.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
+            )}
+            {!!visibleSummary.data && !!candidateNotice(visibleSummary.data) && <div className="detail-empty summary-notice">{candidateNotice(visibleSummary.data)}</div>}
+            {visibleSummary.data?.currencies.map((group) => (
+              <div className="register-scroll summary-block" role="region" aria-label={`Category summary ${group.currency}`} tabIndex={0} key={group.currency}>
+                <table className="register-table summary-table">
+                  <caption>{group.currency}</caption>
+                  <thead><tr>{SUMMARY_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                  <tbody>
+                    {group.categories.map((category) => (
+                      <tr key={category.category_id ?? "uncategorized"}>{toSummaryRow(category, group.currency, summaryCategoryLabel(category)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                    ))}
+                    {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
+                    <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </section>
 
-        <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>
+          <section className="register-section" id="period-summary">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Period summary</h2></div>
+              <button className="subtle-button" onClick={() => void periodLoader.current?.reload()} disabled={!serviceOnline || visiblePeriod.loading}>Refresh <span>↻</span></button>
+            </div>
+            <p className="accounts-intro">The Category summary's figures by calendar month or year of the transaction date. Confirmed transfers are shown on their own row, and HST totals include only transactions whose tax is known. Unconfirmed transfers stay in their periods, so these remain cash-flow totals, not income or expenses. Months or years with no posted transactions are not listed.</p>
+            <div className="summary-filter">
+              <label>Group by<select aria-label="Group by" value={periodRange.period} onChange={(e) => setPeriodRange({ ...periodRange, period: e.target.value as Period })}>
+                <option value="month">Month</option>
+                <option value="year">Year</option>
+              </select></label>
+              <label>From<input type="date" aria-label="Period from date" value={periodRange.from} onChange={(e) => setPeriodRange({ ...periodRange, from: e.target.value })} /></label>
+              <label>To<input type="date" aria-label="Period to date" value={periodRange.to} onChange={(e) => setPeriodRange({ ...periodRange, to: e.target.value })} /></label>
+              <button className="primary-button" onClick={() => void periodLoader.current?.show(periodRange)} disabled={!serviceOnline || visiblePeriod.loading || !!periodRangeProblem}>Show periods</button>
+              <button className="subtle-button" aria-label="Period summary: all dates" onClick={() => { const all = { ...periodRange, from: "", to: "" }; setPeriodRange(all); void periodLoader.current?.show(all); }} disabled={!serviceOnline || visiblePeriod.loading}>All dates</button>
+            </div>
+            {periodRangeProblem && <div className="detail-empty register-error">{periodRangeProblem}</div>}
+            {periodMessage && <div className={`detail-empty ${visiblePeriod.error ? "register-error" : ""}`}>{periodMessage}</div>}
+            {!!visiblePeriod.data?.transaction_count && (
+              <div className="summary-meta">{`Showing ${visiblePeriod.data.period === "year" ? "years" : "months"} · ${rangeLabel(visiblePeriod.data)} · ${visiblePeriod.data.transaction_count} posted transactions${visiblePeriod.data.amount_unknown_count ? ` · ${visiblePeriod.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
+            )}
+            {!!visiblePeriod.data && !!candidateNotice(visiblePeriod.data, "period rows") && <div className="detail-empty summary-notice">{candidateNotice(visiblePeriod.data, "period rows")}</div>}
+            {visiblePeriod.data?.currencies.map((group) => (
+              <div className="register-scroll summary-block" role="region" aria-label={`Period summary ${group.currency}`} tabIndex={0} key={group.currency}>
+                <table className="register-table summary-table">
+                  <caption>{group.currency}</caption>
+                  <thead><tr>{PERIOD_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                  <tbody>
+                    {group.periods.map((row) => (
+                      <tr key={row.period ?? "no-date"}>{toSummaryRow(row, group.currency, periodLabel(row.period)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                    ))}
+                    {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
+                    <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </section>
+
+          <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>
+        </>}
       </main>
     </div>
   );
