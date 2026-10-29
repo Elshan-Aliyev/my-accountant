@@ -21,7 +21,8 @@ from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.db import account_number_sql
-from accounting.categories import CategoryError, active_rules, merchant_key, require_active_category, rule_for, save_rule
+from accounting.categories import CategoryError, merchant_key, require_active_category, rule_for, save_rule
+from accounting.merchant_list import CategoryContext, category_context
 from accounting.tax import TaxCategoryError, calculate, explain, require_active_tax_category
 from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 
@@ -321,15 +322,21 @@ def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[di
     return [{"code": code, "field": FINDINGS[code][0], "message": FINDINGS[code][1]} for code in sorted(codes)]
 
 
-def effective_category(row: sqlite3.Row, rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def effective_category(row: sqlite3.Row, context: CategoryContext) -> dict[str, Any]:
     """The row's own category choice, else the active vendor rule for its effective description (exact key, then
-    merchant key), else none. ``rule_match`` is the key the rule matched on."""
+    merchant key), else the built-in merchant list when the scope uses it (money out only), else none.
+    ``rule_match`` is the key the rule or list entry matched on."""
     if row["category_id"]:
         return {"id": row["category_id"], "name": row["category_name"], "source": "user", "rule_id": None, "rule_match": None}
-    rule = rule_for(rules, _effective(row)["description"])
+    effective = _effective(row)
+    rule = rule_for(context.rules, effective["description"])
     if rule:
         return {"id": rule["category_id"], "name": rule["category_name"], "source": "rule", "rule_id": rule["rule_id"],
                 "rule_match": rule["match"]}
+    listed = context.builtin_for(effective["description"], effective["direction"])
+    if listed:
+        return {"id": listed["category_id"], "name": listed["category_name"], "source": "builtin", "rule_id": None,
+                "rule_match": listed["match"]}
     return {"id": None, "name": None, "source": None, "rule_id": None, "rule_match": None}
 
 
@@ -348,10 +355,10 @@ def effective_tax(row: sqlite3.Row) -> dict[str, Any]:
             "explanation": explain(effective["amount_minor"], row["tax_treatment"], row["tax_rate_bp"], calculation)}
 
 
-def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool, rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool, context: CategoryContext) -> dict[str, Any]:
     findings = _findings(row, has_evidence, overlapped)
     return {
-        "category": effective_category(row, rules),
+        "category": effective_category(row, context),
         "tax": effective_tax(row),
         "review": {
             "account_id": row["account_id"], "account_name": row["account_name"], "account_source": row["account_source"],
@@ -378,8 +385,8 @@ def decorate_records(connection: sqlite3.Connection, scope_id: str, items: list[
         _ROWS + f"WHERE b.scope_id = ? AND r.id IN ({marks})", (scope_id, *[item["id"] for item in items]))}
     evidence = _evidence_recorded(connection, {row["document_id"] for row in rows.values()})
     overlapped = _effective_overlaps(connection, scope_id, list(rows.values()))
-    rules = active_rules(connection, scope_id)
-    return [item | _decorate(rows[item["id"]], rows[item["id"]]["document_id"] in evidence, item["id"] in overlapped, rules)
+    context = category_context(connection, scope_id)
+    return [item | _decorate(rows[item["id"]], rows[item["id"]]["document_id"] in evidence, item["id"] in overlapped, context)
             for item in items]
 
 
@@ -450,7 +457,7 @@ def _row(connection: sqlite3.Connection, scope_id: str, record_id: str) -> sqlit
 def review_record(connection: sqlite3.Connection, scope_id: str, record_id: str) -> dict[str, Any]:
     row = _row(connection, scope_id, record_id)
     return _decorate(row, row["document_id"] in _evidence_recorded(connection, {row["document_id"]}),
-                     row["id"] in _effective_overlaps(connection, scope_id, [row]), active_rules(connection, scope_id))
+                     row["id"] in _effective_overlaps(connection, scope_id, [row]), category_context(connection, scope_id))
 
 
 def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, changes: dict[str, Any]) -> dict[str, Any]:

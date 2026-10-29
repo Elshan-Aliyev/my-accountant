@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -805,6 +805,33 @@ def _migration_10(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[10] = _migration_10
+
+
+def _migration_11(connection: sqlite3.Connection) -> None:
+    """The built-in merchant list: whether a scope uses it, and entries a scope has switched off.
+
+    Additive only, and empty: the list is off in every scope until the user turns it on. A scope's settings and
+    exclusions are its own; the list's entries themselves live in code (``merchant_list.ENTRIES``).
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        CREATE TABLE merchant_list_settings (
+            scope_id TEXT PRIMARY KEY REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE TABLE merchant_list_exclusions (
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            merchant_key TEXT NOT NULL CHECK (length(merchant_key) BETWEEN 1 AND 100),
+            excluded INTEGER NOT NULL CHECK (excluded IN (0, 1)),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            PRIMARY KEY (scope_id, merchant_key)
+        );
+        """
+    )
+
+
+_MIGRATIONS[11] = _migration_11
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

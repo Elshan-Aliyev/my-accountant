@@ -16,8 +16,8 @@ export type VendorRule = {
   pending_matches: number;
   updated_at: string;
 };
-/** A row's effective category: its own choice ("user"), a vendor rule ("rule", matched on ``rule_match``), or none. */
-export type CategoryRef = { id: string | null; name: string | null; source: "user" | "rule" | null; rule_id: string | null; rule_match?: string | null };
+/** A row's effective category: its own choice ("user"), a vendor rule ("rule"), the built-in merchant list ("builtin"), or none. */
+export type CategoryRef = { id: string | null; name: string | null; source: "user" | "rule" | "builtin" | null; rule_id: string | null; rule_match?: string | null };
 
 const NAME_RULE = "Enter a category name of 1 to 80 characters.";
 
@@ -30,7 +30,8 @@ export function validateCategoryName(name: string): string | null {
 
 export function categoryLabel(category: CategoryRef): string {
   if (!category.id || !category.name) return "Uncategorized";
-  return category.source === "rule" ? `${category.name} (vendor rule)` : category.name;
+  if (category.source === "rule") return `${category.name} (vendor rule)`;
+  return category.source === "builtin" ? `${category.name} (built-in list)` : category.name;
 }
 
 export function ruleSummary(rule: VendorRule): string {

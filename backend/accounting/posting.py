@@ -24,7 +24,7 @@ from typing import Any
 from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.evidence import EvidenceError, evidence_root, verify_evidence
 from accounting.imports import _audit, _require_batch
-from accounting.categories import active_rules
+from accounting.merchant_list import category_context
 from accounting.staging import ROW_LIMIT, _ROWS, _currency, _effective, _valid_date, effective_category, effective_tax, posting_summary, validate_batch
 
 POSTING_MESSAGES = {
@@ -95,7 +95,7 @@ def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Pa
     rows = [row for row in connection.execute(_ROWS + "WHERE b.id = ? AND b.scope_id = ? ORDER BY r.rowid", (batch_id, scope_id))
             if row["review_status"] == "pending"]
     _verify_sources(connection, scope_id, rows, root)
-    rules = active_rules(connection, scope_id)
+    context = category_context(connection, scope_id)
     transaction_ids = []
     for row in rows:
         effective = _effective(row)
@@ -103,7 +103,7 @@ def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Pa
             raise PostingError("batch_not_ready", [{"record_id": row["id"], "source_locator": row["source_locator"], "findings": []}])
         transaction_id = str(uuid.uuid4())
         amount, withdrawal = effective["amount_minor"], effective["direction"] == "debit"
-        category = effective_category(row, rules)  # the row's own choice, else its exact vendor rule
+        category = effective_category(row, context)  # the row's own choice, else its vendor rule, else the merchant list
         tax = effective_tax(row)  # only the row's explicit choice; no choice -> undetermined, nothing calculated
         calc = tax["calculation"]
         if tax["id"] and calc is None:

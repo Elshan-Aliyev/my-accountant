@@ -34,6 +34,7 @@ from accounting.categories import (
 )
 from accounting.db import connect, migrate
 from accounting.settings import get_settings, set_default_currency
+from accounting.merchant_list import list_state, set_enabled, set_excluded
 from accounting.tax import (
     TaxCategoryError,
     create_tax_category,
@@ -181,6 +182,17 @@ class AccountCreate(BaseModel):
 class RuleUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     category_id: str = Field(min_length=1, max_length=100)
+
+
+class MerchantListUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+class MerchantEntryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    merchant_key: str = Field(min_length=1, max_length=100)
+    excluded: StrictBool
 
 
 class SettingsUpdate(BaseModel):
@@ -700,6 +712,33 @@ def repoint_vendor_rule(scope_id: str, rule_id: str, request: RuleUpdate) -> dic
     try:
         with _connection() as connection:
             return change_rule_category(connection, scope_id, rule_id, request.category_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.get("/scopes/{scope_id}/merchant-list")
+def get_merchant_list(scope_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return list_state(connection, scope_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.patch("/scopes/{scope_id}/merchant-list")
+def change_merchant_list(scope_id: str, request: MerchantListUpdate) -> dict:
+    try:
+        with _connection() as connection:
+            return set_enabled(connection, scope_id, request.enabled)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.patch("/scopes/{scope_id}/merchant-list/entry")
+def change_merchant_entry(scope_id: str, request: MerchantEntryUpdate) -> dict:
+    try:
+        with _connection() as connection:
+            return set_excluded(connection, scope_id, request.merchant_key, request.excluded)
     except CategoryError as exc:
         raise _category_error(exc) from exc
 
