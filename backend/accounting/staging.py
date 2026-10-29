@@ -20,10 +20,11 @@ from accounting.tax import TaxCategoryError, calculate, explain, require_active_
 from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 
 # Parser review reasons and what resolves them.
-DATE_REASONS = {"missing_date", "unrecognized_date", "ambiguous_date", "missing_date_column"}
+DATE_REASONS = {"missing_date", "unrecognized_date", "ambiguous_date", "missing_date_column", "conflicting_date_formats",
+                "date_outside_statement_period"}
 AMOUNT_REASONS = {"missing_amount", "unrecognized_amount", "fractional_minor_unit", "zero_amount", "missing_amount_column",
                   "multiple_amounts_without_headers", "multiple_currency_amounts", "ambiguous_direction",
-                  "debit_sign_conflict", "credit_sign_conflict"}
+                  "debit_sign_conflict", "credit_sign_conflict", "statement_totals_unreconciled"}
 CURRENCY_REASONS = {"missing_currency", "multiple_currency_amounts"}
 NOT_TRANSACTION_REASONS = {"unrecognized_columns", "no_transaction_rows", "unreadable_page", "ocr_unavailable"}
 CONFIRMABLE_REASONS = {"overlap_candidate", "cross_scope_duplicate"}

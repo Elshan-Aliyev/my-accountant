@@ -115,15 +115,97 @@ def _date_value(value: Any) -> tuple[str | None, list[str]]:
     if match:
         first, second, year = (int(part) for part in match.groups())
         year = year + (2000 if year < 100 else 0)
-        try:
-            if first > 12 >= second:
-                return date(year, second, first).isoformat(), []
-            if second > 12 >= first:
-                return date(year, first, second).isoformat(), []
-        except ValueError:
-            return None, ["unrecognized_date"]
-        return None, ["ambiguous_date"]
+        day_first, month_first = _valid_date(year, second, first), _valid_date(year, first, second)
+        if day_first and month_first:
+            return None, ["ambiguous_date"]  # both readings are real dates: the row alone cannot decide
+        if day_first or month_first:
+            return (day_first or month_first).isoformat(), []
+        return None, ["unrecognized_date"]  # no reading is a real date (e.g. 13/14/2025, 0/5/2025, 2/30/2025)
     return None, ["unrecognized_date"]
+
+
+def _valid_date(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+# A numeric day/month date: separator and year width must be the same across a file for its order to be inferred.
+_NUMERIC_DATE = re.compile(r"(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})")
+_ORDER_WORDS = {"M/D/Y": "month/day/year", "D/M/Y": "day/month/year"}
+MIN_DATE_ORDER_EVIDENCE = 2
+
+
+def _infer_date_order(records: list[dict[str, Any]], raw_dates: list[str]) -> None:
+    """Resolve a file's ambiguous day/month dates from its own unambiguous ones (in place).
+
+    Evidence is a real date whose first part only fits as a day (D/M/Y) or only as a month (M/D/Y). The order is
+    applied to the file's ambiguous rows only when at least ``MIN_DATE_ORDER_EVIDENCE`` dates agree, none
+    disagree, and every numeric date uses the same separator and year width. Conflicting evidence flags every
+    numeric date for review; otherwise the ambiguity stays. Each affected row records what was decided and its
+    original text; the order never leaves this file.
+    """
+    numeric = [(record, raw, match) for record, raw in zip(records, raw_dates)
+               if (match := _NUMERIC_DATE.fullmatch(raw.strip()))]
+    if not numeric:
+        return
+    evidence = {"D/M/Y": 0, "M/D/Y": 0}
+    for _, _, match in numeric:
+        first, second, year = int(match.group(1)), int(match.group(3)), int(match.group(4))
+        year += 2000 if year < 100 else 0
+        if first > 12 >= second and _valid_date(year, second, first):
+            evidence["D/M/Y"] += 1
+        elif second > 12 >= first and _valid_date(year, first, second):
+            evidence["M/D/Y"] += 1
+    shapes = {(match.group(2), len(match.group(4))) for _, _, match in numeric}
+
+    def note(record: dict[str, Any], value: dict[str, Any]) -> None:
+        details = json.loads(record["record_json"])
+        details["date_interpretation"] = value
+        record["record_json"] = json.dumps(details, ensure_ascii=False, default=str)
+
+    if evidence["D/M/Y"] and evidence["M/D/Y"]:
+        for record, raw, _ in numeric:
+            record["review_reasons"] = sorted(set(record["review_reasons"]) | {"conflicting_date_formats"})
+            note(record, {"status": "conflicting", "evidence": dict(evidence), "original_text": raw.strip()})
+        return
+    ambiguous = [(record, raw, match) for record, raw, match in numeric if "ambiguous_date" in record["review_reasons"]]
+    order = next((name for name, count in evidence.items() if count >= MIN_DATE_ORDER_EVIDENCE), None)
+    status = "mixed_formats" if len(shapes) > 1 else None if order else "insufficient_evidence"
+    for record, raw, match in ambiguous:
+        if status:
+            note(record, {"status": status, "evidence": dict(evidence), "original_text": raw.strip()})
+            continue
+        first, second, year = int(match.group(1)), int(match.group(3)), int(match.group(4))
+        year += 2000 if year < 100 else 0
+        month, day = (first, second) if order == "M/D/Y" else (second, first)
+        record["transaction_date"] = date(year, month, day).isoformat()  # both readings are valid when ambiguous
+        record["review_reasons"] = [reason for reason in record["review_reasons"] if reason != "ambiguous_date"]
+        note(record, {"status": "inferred", "order": order, "evidence_rows": evidence[order], "original_text": raw.strip()})
+
+
+def interpretation_notes(record_json: dict[str, Any]) -> list[str]:
+    """Plain-language notes on how the importer read a row (shown with the source evidence)."""
+    notes = []
+    info = record_json.get("date_interpretation")
+    if info:
+        original = f"(original text: {info['original_text']})"
+        if info["status"] == "inferred":
+            notes.append(f"Date read as {_ORDER_WORDS[info['order']]}: {info['evidence_rows']} unambiguous dates in this file "
+                         f"establish that order {original}.")
+        elif info["status"] == "conflicting":
+            notes.append(f"Date needs review: this file's unambiguous dates disagree ({info['evidence']['M/D/Y']} month/day/year, "
+                         f"{info['evidence']['D/M/Y']} day/month/year) {original}.")
+        elif info["status"] == "mixed_formats":
+            notes.append(f"Date left for review: this file writes numeric dates in more than one format {original}.")
+        elif sum(info["evidence"].values()):
+            notes.append(f"Date left for review: too few unambiguous dates in this file to establish its order {original}.")
+        else:
+            notes.append("Date left for review: this file has no unambiguous dates to establish month/day/year or "
+                         f"day/month/year {original}.")
+    notes.extend(record_json.get("statement_notes", []))
+    return notes
 
 
 def _money_value(value: Any) -> tuple[int | None, int | None, str | None, list[str]]:
@@ -282,11 +364,14 @@ def _parse_csv(data: bytes) -> list[dict[str, Any]]:
     if header_at is None:
         return [{"source_locator": "row:1", "extracted_text": decoded[:10_000], "extraction_method": "csv", "transaction_date": None, "payment_source": None, "description": None, "account_identifier": None, "debit_minor": None, "credit_minor": None, "currency": None, "record_json": json.dumps({"unparsed_header_rows": rows[:10]}, ensure_ascii=False), "review_reasons": ["unrecognized_columns"]}]
     headers = rows[header_at]
-    result = []
+    date_index = _field_indexes(headers)["date"]
+    result, raw_dates = [], []
     for index, values in enumerate(rows[header_at + 1:header_at + 1 + MAX_ROWS_PER_SHEET], start=header_at + 2):
         parsed = _normalize_row(headers, values, f"row:{index}", "csv")
         if parsed:
             result.append(parsed)
+            raw_dates.append(str(_cell(values, date_index) or ""))
+    _infer_date_order(result, raw_dates)
     return result
 
 
@@ -417,33 +502,50 @@ def _pdf_rows(text: str, page_number: int, method: str) -> list[dict[str, Any]]:
 
 
 def _parse_pdf(data: bytes) -> tuple[list[dict[str, Any]], int]:
+    """Read a PDF. A recognized statement layout (``accounting.pdf_statements``) is parsed from positioned text;
+    any other PDF uses the generic line reader. Pages without a text layer are OCR'd when OCR is installed and
+    otherwise kept as an explicit ``ocr_unavailable`` row."""
     import pypdfium2 as pdfium
 
-    records: list[dict[str, Any]] = []
+    from accounting.pdf_statements import Page, finalize, page_rows, parse_statement
+
+    page_records: dict[int, list[dict[str, Any]]] = {}
+    text_pages: list[Page] = []
+    unread: list[int] = []
     document = pdfium.PdfDocument(data)
     try:
         page_count = len(document)
         for page_index, page in enumerate(document, start=1):
             text_page = page.get_textpage()
             text = text_page.get_text_bounded().strip()
-            method = "pdf_text"
             if len(text) < 30:
                 try:
                     image = page.render(scale=2).to_pil()
-                    text = _ocr_image(image).strip()
-                    method = "ocr"
+                    ocr_text = _ocr_image(image).strip()
                 except Exception:
-                    records.append({"source_locator": f"page:{page_index}", "extracted_text": text, "extraction_method": "pdf_text", "transaction_date": None, "payment_source": None, "description": None, "account_identifier": None, "debit_minor": None, "credit_minor": None, "currency": None, "record_json": "{}", "review_reasons": ["ocr_unavailable"]})
+                    unread.append(page_index)
+                    page_records[page_index] = [{"source_locator": f"page:{page_index}", "extracted_text": text, "extraction_method": "pdf_text", "transaction_date": None, "payment_source": None, "description": None, "account_identifier": None, "debit_minor": None, "credit_minor": None, "currency": None, "record_json": "{}", "review_reasons": ["ocr_unavailable"]}]
                     continue
-            page_records = _pdf_rows(text, page_index, method)
-            if page_records:
-                records.extend(page_records)
-            else:
-                reason = "no_transaction_rows" if text else "unreadable_page"
-                records.append({"source_locator": f"page:{page_index}", "extracted_text": text, "extraction_method": method, "transaction_date": None, "payment_source": None, "description": None, "account_identifier": None, "debit_minor": None, "credit_minor": None, "currency": None, "record_json": json.dumps({"page_text": text}, ensure_ascii=False), "review_reasons": [reason]})
-        return records, page_count
+                page_records[page_index] = _pdf_rows(ocr_text, page_index, "ocr") or [_page_placeholder(page_index, ocr_text, "ocr")]
+                continue
+            text_pages.append(Page(page_index, text, page_rows(text_page, page_index)))
     finally:
         document.close()
+    statement = parse_statement(text_pages)
+    if statement is not None:
+        records = finalize(statement, unread)
+        for page_number in sorted(page_records):  # unread or OCR'd pages keep their place in page order
+            records.extend(page_records[page_number])
+        records.sort(key=lambda record: int(record["source_locator"].split(":")[1]))
+        return records, page_count
+    for page in text_pages:
+        page_records[page.number] = _pdf_rows(page.text, page.number, "pdf_text") or [_page_placeholder(page.number, page.text, "pdf_text")]
+    return [record for number in sorted(page_records) for record in page_records[number]], page_count
+
+
+def _page_placeholder(page_index: int, text: str, method: str) -> dict[str, Any]:
+    reason = "no_transaction_rows" if text else "unreadable_page"
+    return {"source_locator": f"page:{page_index}", "extracted_text": text, "extraction_method": method, "transaction_date": None, "payment_source": None, "description": None, "account_identifier": None, "debit_minor": None, "credit_minor": None, "currency": None, "record_json": json.dumps({"page_text": text}, ensure_ascii=False), "review_reasons": [reason]}
 
 
 def _parse_jpeg(data: bytes) -> list[dict[str, Any]]:
@@ -919,6 +1021,7 @@ def _record_payload(row: sqlite3.Row, source_status_cache: dict[str, str] | None
         "debit_minor": row["debit_minor"], "credit_minor": row["credit_minor"],
         "currency": row["currency"], "extraction_method": row["extraction_method"],
         "review_reasons": reasons, "needs_review": bool(reasons),
+        "interpretation_notes": interpretation_notes(record_json) if isinstance(record_json, dict) else [],
         "source_status": cache[document_id],
     }
 

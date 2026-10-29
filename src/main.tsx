@@ -55,6 +55,8 @@ type StagedRecord = ReviewedRecord & {
   extraction_method: string;
   review_reasons: string[];
   needs_review: boolean;
+  /** How the importer read this row (inferred date order, statement layout and reconciliation, unread pages). */
+  interpretation_notes?: string[];
   source_status: "available" | "missing" | "changed" | "unavailable";
 };
 type RecordPage = { page: number; page_size: number; total: number; items: StagedRecord[] };
@@ -1139,7 +1141,7 @@ function App() {
                       {!recordPage?.items.length && <div className="detail-empty">No staged rows match this filter.</div>}
                     </div>
                     <div className="pagination-row"><span>Page {recordPage?.page ?? 1} of {Math.max(1, Math.ceil((recordPage?.total ?? 0) / (recordPage?.page_size ?? 25)))}</span><div><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber - 1)} disabled={recordPageNumber <= 1}>Previous</button><button className="subtle-button" onClick={() => void changeRecordPage(recordPageNumber + 1)} disabled={!recordPage || recordPageNumber * recordPage.page_size >= recordPage.total}>Next</button></div></div>
-                    {selectedRecord && <section className="evidence-card"><div className="evidence-heading"><div><span className="eyebrow">SOURCE EVIDENCE</span><h4>{selectedRecord.file_name} · {selectedRecord.source_locator}</h4></div><span className={`status-pill status-${selectedRecord.source_status}`}>{selectedRecord.source_status === "available" ? "Source hash verified" : `Source ${selectedRecord.source_status}`}</span></div><p className="evidence-text">{selectedRecord.extracted_text || "No source text was extracted for this record."}</p><div className="evidence-meta"><span>Method: {selectedRecord.extraction_method}</span><span>SHA-256: {selectedRecord.sha256}</span><span>Document ID: {selectedRecord.document_id}</span></div><details><summary>Raw source values</summary><pre>{JSON.stringify(selectedRecord.raw_source_values, null, 2)}</pre></details></section>}
+                    {selectedRecord && <section className="evidence-card"><div className="evidence-heading"><div><span className="eyebrow">SOURCE EVIDENCE</span><h4>{selectedRecord.file_name} · {selectedRecord.source_locator}</h4></div><span className={`status-pill status-${selectedRecord.source_status}`}>{selectedRecord.source_status === "available" ? "Source hash verified" : `Source ${selectedRecord.source_status}`}</span></div><p className="evidence-text">{selectedRecord.extracted_text || "No source text was extracted for this record."}</p>{!!selectedRecord.interpretation_notes?.length && <ul className="interpretation-notes" aria-label="How this row was read">{selectedRecord.interpretation_notes.map((note) => <li key={note}>{note}</li>)}</ul>}<div className="evidence-meta"><span>Method: {selectedRecord.extraction_method}</span><span>SHA-256: {selectedRecord.sha256}</span><span>Document ID: {selectedRecord.document_id}</span></div><details><summary>Raw source values</summary><pre>{JSON.stringify(selectedRecord.raw_source_values, null, 2)}</pre></details></section>}
                     {selectedRecord && reviewForm && (() => {
                       const locked = selectedRecord.review.status === "posted" || !!validation?.posting || reviewBusy || postingInFlight;
                       const excluded = selectedRecord.review.status === "excluded";

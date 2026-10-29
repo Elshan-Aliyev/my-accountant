@@ -1,0 +1,149 @@
+"""Statement-layout PDF parsing (synthetic PDFs built in pdf_builder.py; no real statement is used)."""
+import json
+import uuid
+
+import pytest
+
+import accounting.imports as imports
+from pdf_builder import build_pdf, card_statement, chequing_statement
+from test_staged_review import PERSONAL, api, records  # noqa: F401  (``api`` is a fixture)
+
+
+@pytest.fixture(autouse=True)
+def no_ocr(monkeypatch):
+    """OCR is optional; these tests pin the behaviour when it is not installed."""
+    monkeypatch.setattr(imports, "_ocr_image", lambda image: (_ for _ in ()).throw(RuntimeError("Tesseract OCR is not installed")))
+
+
+def parse(data):
+    rows, pages = imports._parse_pdf(data)
+    return rows, pages
+
+
+def money(row):
+    return (row["debit_minor"], row["credit_minor"])
+
+
+def details(row):
+    return json.loads(row["record_json"])
+
+
+def is_statement(row):
+    return "statement" in details(row)
+
+
+# --- deposit-account layout ----------------------------------------------------------------------------------
+
+def test_chequing_rows_dates_directions_and_wrapped_descriptions():
+    rows, pages = parse(chequing_statement())
+    assert pages == 2 and len(rows) == 6  # opening/closing balances, summary lines, legal text and noise are not rows
+    assert [r["transaction_date"] for r in rows] == ["2022-12-05", "2022-12-12", "2022-12-12", "2022-12-20", "2022-12-28", "2023-01-03"]
+    assert [r["description"] for r in rows] == ["Synthetic Grocery", "Synthetic Online Transfer", "Synthetic Transfer Two",
+                                                "Synthetic Payroll Deposit", "Synthetic Bill Payment - Synthetic Hydro Company", "Monthly fee"]
+    assert [money(r) for r in rows] == [(2000, None), (1000, None), (1500, None), (None, 25000), (8050, None), (500, None)]
+    assert {r["account_identifier"] for r in rows} == {"01234-5678901"}
+    assert {r["currency"] for r in rows} == {None}  # "$" alone does not establish the currency
+    assert all(r["review_reasons"] == ["missing_currency"] for r in rows)
+    assert [r["source_locator"].split(":line:")[0] for r in rows] == ["page:1"] * 5 + ["page:2"]
+    assert all(r["extraction_method"] == "pdf_text" and is_statement(r) for r in rows)
+
+
+def test_chequing_totals_and_running_balances_are_reconciled_and_explained():
+    rows, _ = parse(chequing_statement())
+    statement = details(rows[0])["statement"]
+    assert statement["layout"] == "deposit_account" and statement["period"] == ["2022-12-03", "2023-01-03"]
+    assert statement["reconciliation"] == {"total_withdrawals": True, "total_deposits": True, "opening_to_closing": True, "running_balances": True}
+    assert details(rows[4])["balance_after_minor"] == 112450
+    notes = details(rows[0])["statement_notes"]
+    assert notes[0].startswith("Read from a deposit-account statement table (page 1")
+    assert "Statement totals reconciled" in notes[1]
+    assert "does not state a currency" in notes[2]
+
+
+def test_chequing_totals_that_do_not_match_flag_every_row():
+    rows, _ = parse(chequing_statement(withdrawal_total="131.50"))
+    assert all("statement_totals_unreconciled" in r["review_reasons"] for r in rows)
+    assert details(rows[0])["statement"]["reconciliation"]["total_withdrawals"] is False
+    assert any("do not match" in note for note in details(rows[0])["statement_notes"])
+
+
+def test_chequing_running_balance_mismatch_is_caught():
+    rows, _ = parse(chequing_statement(fee_balance="1,119.40"))
+    assert details(rows[0])["statement"]["reconciliation"]["running_balances"] is False
+    assert all("statement_totals_unreconciled" in r["review_reasons"] for r in rows)
+
+
+def test_a_date_outside_the_statement_period_is_flagged():
+    rows, _ = parse(chequing_statement(last_row_date="9 Jan"))
+    assert rows[-1]["transaction_date"] == "2023-01-09" and "date_outside_statement_period" in rows[-1]["review_reasons"]
+
+
+# --- credit-card layout --------------------------------------------------------------------------------------
+
+def test_card_rows_sections_signs_and_wrapping():
+    rows, pages = parse(card_statement())
+    transactions = [r for r in rows if is_statement(r)]
+    assert pages == 6 and len(transactions) == 5  # summary, interest and equal-payments tables are not rows
+    assert [r["description"] for r in transactions] == ["SYNTHETIC PAYMENT THANK YOU", "SYNTHETIC STORE REFUND TORONTO ON",
+                                                        "SYNTHETIC COFFEE #1 TORONTO ON", "SYNTHETIC HARDWARE STORE WITH A LONG NAME ON",
+                                                        "SYNTHETIC GROCERY TORONTO ON"]
+    assert [money(r) for r in transactions] == [(None, 50000), (None, 1200), (425, None), (10100, None), (4000, None)]
+    assert [r["transaction_date"] for r in transactions] == ["2021-07-02", "2021-06-20", "2021-06-12", "2021-06-30", "2021-07-05"]
+    assert [details(r)["posting_date"] for r in transactions] == ["2021-07-03", "2021-06-21", "2021-06-13", "2021-07-02", "2021-07-06"]
+    assert [details(r)["section"] for r in transactions] == ["Payments received", "Returns and other credits", "Purchases", "Purchases", "Purchases"]
+    assert {r["account_identifier"] for r in transactions} == {"5555 55XX XXXX 1234"}
+    assert all(r["review_reasons"] == ["missing_currency"] for r in transactions)
+    assert transactions[4]["source_locator"].startswith("page:5:")  # purchases continue on the next page
+    assert all("continued" not in r["description"] for r in transactions)  # a page footer is never part of a row
+
+
+def test_card_reconciliation_and_the_unread_image_page():
+    rows, _ = parse(card_statement())
+    unread = [r for r in rows if not is_statement(r)]
+    assert [(r["source_locator"], r["review_reasons"]) for r in unread] == [("page:2", ["ocr_unavailable"])]  # only the textless page
+    assert rows[0] is unread[0]  # kept in page order
+    first = next(r for r in rows if is_statement(r))
+    statement = details(first)["statement"]
+    assert statement["layout"] == "credit_card" and statement["unread_pages"] == [2]
+    assert all(statement["reconciliation"].values())
+    assert any("Page 2 has no text layer" in note for note in details(first)["statement_notes"])
+
+
+def test_card_totals_that_do_not_match_or_charges_without_rows_are_flagged():
+    for statement in (card_statement(purchase_total="145.26"), card_statement(interest="3.10")):
+        rows, _ = parse(statement)
+        transactions = [r for r in rows if is_statement(r)]
+        assert all("statement_totals_unreconciled" in r["review_reasons"] for r in transactions)
+
+
+def test_a_credit_section_row_with_a_positive_amount_is_not_given_a_direction():
+    rows, _ = parse(card_statement(refund="12.00", returns_summary="12.00"))
+    refund = next(r for r in rows if "REFUND" in (r["description"] or ""))
+    assert money(refund) == (None, None) and "ambiguous_direction" in refund["review_reasons"]
+
+
+# --- fallback, provenance and duplicates ---------------------------------------------------------------------
+
+def test_an_unrecognized_layout_keeps_the_generic_review_behaviour():
+    rows, _ = parse(build_pdf([[(45, 700, "2026-01-05 Synthetic line 12.34")]]))
+    assert [r["extraction_method"] for r in rows] == ["pdf_text"] and not is_statement(rows[0])
+    assert "ambiguous_direction" in rows[0]["review_reasons"]
+
+
+def test_statement_rows_keep_provenance_and_the_same_file_is_never_staged_twice(api):
+    client, _, tmp_path = api
+    folder = tmp_path / f"pdf-{uuid.uuid4().hex[:8]}"
+    folder.mkdir()
+    (folder / "statement.pdf").write_bytes(chequing_statement())
+
+    def scan():
+        token = client.post(f"/scopes/{PERSONAL}/imports/preview", json={"selected_folder": str(folder)}).json()["preview_token"]
+        batch = client.post(f"/scopes/{PERSONAL}/imports/scan", json={"selected_folder": str(folder), "preview_token": token}).json()
+        return client.post(f"/scopes/{PERSONAL}/imports/{batch['id']}/process").json()
+
+    first = scan()
+    staged = records(client, PERSONAL, first["id"])
+    assert len(staged) == 6 and all(r["source_status"] == "available" and r["sha256"] and r["document_id"] for r in staged)
+    assert staged[0]["interpretation_notes"][0].startswith("Read from a deposit-account statement table")
+    second = scan()
+    assert records(client, PERSONAL, second["id"]) == []  # an exact repeat of the file is a duplicate, not new rows
