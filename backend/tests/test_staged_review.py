@@ -148,8 +148,9 @@ def test_corrections_resolve_findings_without_touching_staged_values(api):
     first = validation(client, PERSONAL, batch["id"])
     by_id = {r["record_id"]: codes(r) for r in first["rows"]}
     assert by_id[bad_date["id"]] == ["date_missing", "date_needs_review"]
-    # The unparsable amount also left the currency unknown (the importer only takes a header currency for a parsed amount).
-    assert by_id[bad_amount["id"]] == ["amount_missing", "amount_needs_review", "currency_missing", "direction_missing"]
+    # The unparsable amount left the file's currency unknown (the importer only takes a header currency for a parsed
+    # amount), so the row takes the assigned account's currency.
+    assert by_id[bad_amount["id"]] == ["amount_missing", "amount_needs_review", "direction_missing"]
 
     assert review(client, PERSONAL, bad_date["id"], {"transaction_date": "2026-13-40"}).status_code == 422
     fixed_date = review(client, PERSONAL, bad_date["id"], {"transaction_date": "2026-02-04"}).json()
@@ -157,7 +158,7 @@ def test_corrections_resolve_findings_without_touching_staged_values(api):
     assert fixed_date["transaction_date"] is None  # the staged (original) value is unchanged
 
     partial = review(client, PERSONAL, bad_amount["id"], {"direction": "debit"}).json()
-    assert codes(partial) == ["amount_missing", "currency_missing"]
+    assert codes(partial) == ["amount_missing"] and partial["currency_source"] == "account"
     fixed = review(client, PERSONAL, bad_amount["id"], {"amount_minor": 1999, "currency": "CAD", "description": "Synthetic Corrected"}).json()
     assert fixed["eligible"] is True
     assert fixed["effective"] == {"transaction_date": "2026-02-05", "description": "Synthetic Corrected", "direction": "debit",

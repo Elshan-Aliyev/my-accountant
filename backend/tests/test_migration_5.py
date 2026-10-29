@@ -52,11 +52,13 @@ def test_fresh_database_reaches_version_5_with_review_table():
 def test_populated_version_4_database_migrates_without_changing_data(tmp_path, monkeypatch):
     connection, path = v4_database(tmp_path, monkeypatch)
     tables = ("import_batches", "import_batch_files", "import_records", "source_documents", "bank_accounts", "transactions", "audit_events")
-    before = {t: connection.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
+    columns = {t: [d[0] for d in connection.execute(f"SELECT * FROM {t} LIMIT 0").description] for t in tables}
+    before = {t: [tuple(r) for r in connection.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}
     migrate(connection, backup_dir=tmp_path / "backups")
     assert versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     assert len(list((tmp_path / "backups").glob(f"*pre-v{db.SCHEMA_VERSION}*.json"))) == 1
-    assert {t: connection.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables} == before
+    # Later migrations only add columns; every value that existed is unchanged.
+    assert {t: [tuple(r[c] for c in columns[t]) for r in connection.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables} == before
     assert connection.execute("SELECT COUNT(*) FROM import_record_reviews").fetchone()[0] == 0  # nothing invented
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

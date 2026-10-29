@@ -25,7 +25,7 @@ from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.evidence import EvidenceError, evidence_root, verify_evidence
 from accounting.imports import _audit, _require_batch
 from accounting.categories import active_rules
-from accounting.staging import ROW_LIMIT, _ROWS, _effective, _valid_date, effective_category, effective_tax, posting_summary, validate_batch
+from accounting.staging import ROW_LIMIT, _ROWS, _currency, _effective, _valid_date, effective_category, effective_tax, posting_summary, validate_batch
 
 POSTING_MESSAGES = {
     "batch_not_ready": "This import is not ready to post. Nothing was posted; resolve the listed rows first.",
@@ -121,6 +121,7 @@ def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Pa
              calc["hst_treatment"] if calc else "undetermined", tax["name"], tax["id"], calc["tax_rate_bp"] if calc else None, row["id"]))
         _audit(connection, "transaction_posted", "transaction", transaction_id,
                {"scope_id": scope_id, "batch_id": batch_id, "source_record_id": row["id"], "account_id": row["account_id"],
+                "account_source": row["account_source"], "currency_source": _currency(row)[1],
                 "category_id": category["id"], "category_source": category["source"], "rule_id": category["rule_id"],
                 "tax_category_id": tax["id"], "hst_treatment": calc["hst_treatment"] if calc else "undetermined",
                 "tax_rate_bp": calc["tax_rate_bp"] if calc else None, "tax_method": calc["method"] if calc else None})

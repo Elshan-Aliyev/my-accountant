@@ -49,7 +49,7 @@ def test_fresh_database_reaches_version_9_with_transfer_links():
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     migrate(connection)
-    assert db.SCHEMA_VERSION == 9 and versions(connection) == list(range(1, 10))
+    assert db.SCHEMA_VERSION >= 9 and versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
     assert {"id", "scope_id", "out_transaction_id", "in_transaction_id", "status", "created_at", "updated_at"} <= {
         r[1] for r in connection.execute("PRAGMA table_info(transfer_links)")}
 
@@ -57,11 +57,12 @@ def test_fresh_database_reaches_version_9_with_transfer_links():
 def test_existing_data_is_preserved_and_nothing_is_linked(tmp_path, monkeypatch):
     connection, _ = v8_database(tmp_path, monkeypatch)
     tables = ("bank_accounts", "transactions", "audit_events")
+    columns = {t: [d[0] for d in connection.execute(f"SELECT * FROM {t} LIMIT 0").description] for t in tables}
     before = {t: [tuple(r) for r in connection.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}
     migrate(connection, backup_dir=tmp_path / "backups")
-    assert versions(connection) == list(range(1, 10))
-    assert len(list((tmp_path / "backups").glob("*pre-v9*.json"))) == 1
-    assert {t: [tuple(r) for r in connection.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables} == before
+    assert versions(connection) == list(range(1, db.SCHEMA_VERSION + 1))
+    assert len(list((tmp_path / "backups").glob(f"*pre-v{db.SCHEMA_VERSION}*.json"))) == 1
+    assert {t: [tuple(r[c] for c in columns[t]) for r in connection.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables} == before
     assert connection.execute("SELECT COUNT(*) FROM transfer_links").fetchone()[0] == 0  # no transfer is assumed for history
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

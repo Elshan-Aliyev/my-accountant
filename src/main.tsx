@@ -4,8 +4,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
 import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
-import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
-import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, errorDetailMessage, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
+import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
@@ -53,6 +53,8 @@ type StagedRecord = ReviewedRecord & {
   extracted_text: string;
   raw_source_values: unknown;
   extraction_method: string;
+  /** The account number printed on the row's statement, if the importer found one. */
+  account_identifier: string | null;
   review_reasons: string[];
   needs_review: boolean;
   /** How the importer read this row (inferred date order, statement layout and reconciliation, unread pages). */
@@ -136,8 +138,12 @@ function App() {
     );
   }
   const [accounts, setAccounts] = useState<HistoryView<Account>>({ scopeId: "", items: [], loading: false });
-  const [newAccount, setNewAccount] = useState<{ name: string; account_type: AccountType; currency: string }>({ name: "", account_type: "chequing", currency: "CAD" });
-  const [editing, setEditing] = useState<{ id: string; name: string; account_type: AccountType } | null>(null);
+  const [newAccount, setNewAccount] = useState<{ name: string; account_type: AccountType; currency: string; account_number: string }>({ name: "", account_type: "chequing", currency: "CAD", account_number: "" });
+  const [editing, setEditing] = useState<{ id: string; name: string; account_type: AccountType; account_number: string } | null>(null);
+  // Fallback currency for rows whose file states none and whose account is unknown ("" = none: always ask).
+  const [defaultCurrency, setDefaultCurrency] = useState("");
+  // Registering (or numbering) the account printed on the selected staged row.
+  const [rowAccount, setRowAccount] = useState<{ name: string; account_type: AccountType; currency: string; link_to: string }>({ name: "", account_type: "credit_card", currency: "CAD", link_to: "" });
   const [accountMessage, setAccountMessage] = useState("");
   const [accountBusy, setAccountBusy] = useState(false);
   const [reviewForm, setReviewForm] = useState<ReviewForm | null>(null);
@@ -258,6 +264,7 @@ function App() {
       setScopes(scopeRows);
       setScopeId((current) => current || scopeRows[0]?.id || "");
       setServiceOnline(true);
+      void request<{ default_currency: string | null }>(config, "/settings").then((settings) => setDefaultCurrency(settings.default_currency ?? ""), () => undefined);
       await Promise.all([historyLoader.current?.load(), accountsLoader.current?.load(), categoriesLoader.current?.load(), rulesLoader.current?.load(), taxLoader.current?.load()]);
     } catch (reason) {
       setServiceOnline(false);
@@ -309,27 +316,45 @@ function App() {
   };
 
   const registerAccount = async () => {
-    const invalid = validateAccountName(newAccount.name);
+    const invalid = validateAccountName(newAccount.name) ?? validateAccountNumber(newAccount.account_number);
     if (invalid) return setAccountMessage(invalid);
     const scope = scopeId;
+    const body = { ...newAccount, account_number: newAccount.account_number.trim() || null };
     const saved = await runAccountAction(
-      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts`, { method: "POST", body: JSON.stringify(newAccount) }, ACCOUNT_INVALID),
+      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts`, { method: "POST", body: JSON.stringify(body) }, ACCOUNT_INVALID),
       "Account registered.",
     );
-    if (saved) setNewAccount({ name: "", account_type: newAccount.account_type, currency: newAccount.currency });
+    if (saved) setNewAccount({ name: "", account_type: newAccount.account_type, currency: newAccount.currency, account_number: "" });
+  };
+
+  const changeDefaultCurrency = async (currency: string) => {
+    const previous = defaultCurrency;
+    setDefaultCurrency(currency);
+    setAccountMessage("");
+    try {
+      const saved = await request<{ default_currency: string | null }>(backendConfig, "/settings", { method: "PATCH", body: JSON.stringify({ default_currency: currency || null }) });
+      setDefaultCurrency(saved.default_currency ?? "");
+      setAccountMessage(saved.default_currency ? `Default currency set to ${saved.default_currency}. Rows that state no currency and have no account use it.` : "Default currency removed. Rows that state no currency need one chosen.");
+      if (activeBatch) void refreshShownRows();
+    } catch (reason) {
+      setDefaultCurrency(previous);
+      setAccountMessage(reason instanceof Error ? reason.message : "The default currency could not be saved.");
+    }
   };
 
   const saveAccountEdit = async () => {
     if (!editing) return;
-    const invalid = validateAccountName(editing.name);
+    const invalid = validateAccountName(editing.name) ?? validateAccountNumber(editing.account_number);
     if (invalid) return setAccountMessage(invalid);
     const { id, name, account_type } = editing;
+    const account_number = editing.account_number.trim() || null;
     const scope = scopeId;
     const saved = await runAccountAction(
-      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name, account_type }) }, ACCOUNT_INVALID),
+      () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name, account_type, account_number }) }, ACCOUNT_INVALID),
       "Account updated.",
     );
     if (saved) setEditing(null);
+    if (saved && activeBatch) void refreshShownRows();
   };
 
   const deactivateAccount = async (account: Account) => {
@@ -755,6 +780,50 @@ function App() {
     }
   };
 
+  /** After an account or setting change: matches and currencies may have changed for the shown rows. */
+  const refreshShownRows = async () => {
+    if (!activeBatch) return;
+    const batch = activeBatch;
+    try {
+      const rows = await request<RecordPage>(backendConfig, batchPanelPaths(batch, recordPageNumber, reviewFilter, false).records);
+      if (shown.current.scope !== batch.scope_id || shown.current.batch !== batch.id) return;
+      setRecordPage(rows);
+      if (selectedRecord) await openRecord(selectedRecord.id);
+      if (validation) await checkReadiness();
+    } catch (reason) {
+      setReviewMessage(reason instanceof Error ? reason.message : "The rows could not be refreshed.");
+    }
+  };
+
+  /** Register the account printed on the selected row, or give that number to an existing account. */
+  const saveRowAccount = async () => {
+    if (!selectedRecord?.account_identifier) return;
+    const number = selectedRecord.account_identifier;
+    const scope = scopeId;
+    let action: () => Promise<Account>;
+    if (rowAccount.link_to) {
+      action = () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(rowAccount.link_to)}`, { method: "PATCH", body: JSON.stringify({ account_number: number }) }, ACCOUNT_INVALID);
+    } else {
+      const invalid = validateAccountName(rowAccount.name) ?? validateAccountNumber(number);
+      if (invalid) return setReviewMessage(invalid);
+      const body = { name: rowAccount.name, account_type: rowAccount.account_type, currency: rowAccount.currency, account_number: number };
+      action = () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts`, { method: "POST", body: JSON.stringify(body) }, ACCOUNT_INVALID);
+    }
+    setReviewBusy(true);
+    setReviewMessage("");
+    try {
+      const saved = await action();
+      setAccounts((current) => applyAccountChange(current, saved));
+      setRowAccount({ ...rowAccount, name: "", link_to: "" });
+      await refreshShownRows();
+      setReviewMessage(`Rows printed with this account number now belong to ${saved.name}.`);
+    } catch (reason) {
+      setReviewMessage(reason instanceof Error ? reason.message : "The account could not be saved.");
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
   const openRecord = async (id: string) => {
     if (!activeBatch) return;
     try {
@@ -943,7 +1012,15 @@ function App() {
             <label>Name<input value={newAccount.name} maxLength={80} placeholder="e.g. Main chequing" onChange={(event) => setNewAccount({ ...newAccount, name: event.target.value })} disabled={!serviceOnline || accountBusy} /></label>
             <label>Type<select value={newAccount.account_type} onChange={(event) => setNewAccount({ ...newAccount, account_type: event.target.value as AccountType })} disabled={!serviceOnline || accountBusy}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
             <label>Currency<select value={newAccount.currency} onChange={(event) => setNewAccount({ ...newAccount, currency: event.target.value })} disabled={!serviceOnline || accountBusy}>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+            <label>Account number on statements (optional)<input value={newAccount.account_number} maxLength={40} placeholder="e.g. 5446 12XX XXXX 0897" onChange={(event) => setNewAccount({ ...newAccount, account_number: event.target.value })} disabled={!serviceOnline || accountBusy} /></label>
             <button className="primary-button" onClick={() => void registerAccount()} disabled={!serviceOnline || accountBusy || !selectedScope}>Register account</button>
+          </div>
+          <div className="account-form default-currency">
+            <label>Default currency<select aria-label="Default currency" value={defaultCurrency} onChange={(event) => void changeDefaultCurrency(event.target.value)} disabled={!serviceOnline}>
+              <option value="">None (always ask)</option>
+              {CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
+            </select></label>
+            <p className="review-hint">Used only when a statement shows no currency and the row has no account. A row's account currency comes first. Applies to all scopes; posted transactions never change.</p>
           </div>
           {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
           <div className="account-list">
@@ -955,14 +1032,15 @@ function App() {
                   <>
                     <input value={editing.name} maxLength={80} aria-label="Account name" onChange={(event) => setEditing({ ...editing, name: event.target.value })} />
                     <select value={editing.account_type} aria-label="Account type" onChange={(event) => setEditing({ ...editing, account_type: event.target.value as AccountType })}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select>
+                    <input value={editing.account_number} maxLength={40} aria-label="Account number on statements" placeholder="Account number (optional)" onChange={(event) => setEditing({ ...editing, account_number: event.target.value })} />
                     <button className="subtle-button" onClick={() => void saveAccountEdit()} disabled={accountBusy}>Save</button>
                     <button className="subtle-button" onClick={() => setEditing(null)} disabled={accountBusy}>Cancel</button>
                   </>
                 ) : (
                   <>
-                    <span className="account-name"><strong>{account.name}</strong><small>{account.account_type_label} · {account.currency}</small></span>
+                    <span className="account-name"><strong>{account.name}</strong><small>{account.account_type_label} · {account.currency}{account.account_number ? ` · No. ${account.account_number}` : ""}</small></span>
                     <span className={`status-pill ${account.is_active ? "status-completed" : "status-rejected"}`}>{account.is_active ? "Active" : "Inactive"}</span>
-                    {account.is_active && <button className="subtle-button" onClick={() => setEditing({ id: account.id, name: account.name, account_type: account.account_type })} disabled={accountBusy}>Edit</button>}
+                    {account.is_active && <button className="subtle-button" onClick={() => setEditing({ id: account.id, name: account.name, account_type: account.account_type, account_number: account.account_number ?? "" })} disabled={accountBusy}>Edit</button>}
                     {account.is_active && <button className="subtle-button" onClick={() => void deactivateAccount(account)} disabled={accountBusy}>Deactivate</button>}
                   </>
                 )}
@@ -1129,7 +1207,7 @@ function App() {
                       {(recordPage?.items ?? []).map((record) => {
                         const isDebit = record.debit_minor !== null;
                         const minor = record.debit_minor ?? record.credit_minor;
-                        const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.currency ?? "currency unknown"}`;
+                        const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.effective.currency ?? "currency unknown"}`;
                         return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
                           <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
                           <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)} · {taxSummary(record.tax)}</small></span>
@@ -1155,7 +1233,7 @@ function App() {
                         <p className="review-hint">Leave a field empty to keep the value read from the file{staged.amount_minor !== null ? ` (amount ${formatMinor(staged.amount_minor)})` : ""}. The original extraction is never changed.</p>
                         <div className="account-form">
                           <label>Account<select value={reviewForm.account_id} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, account_id: event.target.value })}>
-                            <option value="">No account</option>
+                            <option value="">{selectedRecord.review.account_source === "statement" ? `Matched by number: ${selectedRecord.review.account_name}` : "No account"}</option>
                             {active.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
                             {reviewForm.account_id && !active.some((item) => item.id === reviewForm.account_id) && <option value={reviewForm.account_id}>{selectedRecord.review.account_name ?? "Assigned account"} (inactive)</option>}
                           </select></label>
@@ -1173,8 +1251,26 @@ function App() {
                           <label>Description<input value={reviewForm.description} placeholder={selectedRecord.description ?? ""} maxLength={500} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, description: event.target.value })} /></label>
                           <label>Direction<select value={reviewForm.direction} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, direction: event.target.value as ReviewForm["direction"] })}><option value="">From file{staged.direction ? ` (${staged.direction})` : ""}</option><option value="debit">Money out (debit)</option><option value="credit">Money in (credit)</option></select></label>
                           <label>Amount<input value={reviewForm.amount} placeholder="0.00" inputMode="decimal" disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, amount: event.target.value })} /></label>
-                          <label>Currency<select value={reviewForm.currency} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, currency: event.target.value })}><option value="">From file{selectedRecord.currency ? ` (${selectedRecord.currency})` : ""}</option>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+                          <label>Currency<select value={reviewForm.currency} disabled={locked} onChange={(event) => setReviewForm({ ...reviewForm, currency: event.target.value })}><option value="">{selectedRecord.currency ? `From file (${selectedRecord.currency})` : selectedRecord.currency_source === "account" ? `From account (${selectedRecord.effective.currency})` : selectedRecord.currency_source === "default" ? `Default (${selectedRecord.effective.currency})` : "Not stated"}</option>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
                         </div>
+                        {[accountSourceText(selectedRecord), currencySourceText(selectedRecord)].filter(Boolean).map((text) => <p className="review-hint" key={text}>{text}</p>)}
+                        {selectedRecord.account_identifier && !selectedRecord.review.account_source && !locked && !accountWithNumber(visibleAccounts, selectedRecord.account_identifier) && (
+                          <div className="row-account" role="group" aria-label="Account printed on this statement">
+                            <p className="review-hint"><strong>Account number on the statement: {selectedRecord.account_identifier}</strong>. No registered account has this number. Register it, or add the number to an existing account; every row printed with it is then matched.</p>
+                            <div className="account-form">
+                              <label>Add to existing account<select value={rowAccount.link_to} onChange={(event) => setRowAccount({ ...rowAccount, link_to: event.target.value })}>
+                                <option value="">No, register a new account</option>
+                                {visibleAccounts.filter((item) => item.is_active && !item.account_number).map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}
+                              </select></label>
+                              {!rowAccount.link_to && <>
+                                <label>Name<input value={rowAccount.name} maxLength={80} placeholder="e.g. Mastercard" onChange={(event) => setRowAccount({ ...rowAccount, name: event.target.value })} /></label>
+                                <label>Type<select value={rowAccount.account_type} onChange={(event) => setRowAccount({ ...rowAccount, account_type: event.target.value as AccountType })}>{ACCOUNT_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
+                                <label>Currency<select value={rowAccount.currency} onChange={(event) => setRowAccount({ ...rowAccount, currency: event.target.value })}>{CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
+                              </>}
+                              <button className="primary-button" onClick={() => void saveRowAccount()} disabled={reviewBusy}>{rowAccount.link_to ? "Add number to account" : "Register account"}</button>
+                            </div>
+                          </div>
+                        )}
                         <p className="review-hint tax-explanation">{selectedRecord.tax.explanation}</p>
                         <label className="remember-category">
                           <input type="checkbox" checked={rememberCategory} disabled={locked || !reviewForm.category_id} onChange={(event) => setRememberCategory(event.target.checked)} />

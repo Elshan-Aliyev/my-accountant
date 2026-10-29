@@ -4,6 +4,11 @@ Nothing here posts. Staged values in ``import_records`` are never modified; a ro
 corrected values, confirmations, exclusion) lives in ``import_record_reviews`` and is combined with the
 staged values into the row's *effective* values. Eligibility is computed only from database state, so the
 same state always gives the same findings.
+
+A row's account is the user's choice, else the scope's account whose account number matches the number printed
+on the row (``account_source`` "user" / "statement"). Its currency is the user's correction, else the currency
+stated in the file, else the account's currency, else the default currency setting (``currency_source``
+"review" / "file" / "account" / "default"); a row whose file shows several currencies still needs the user.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ from datetime import date
 from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
+from accounting.db import account_number_sql
 from accounting.categories import CategoryError, active_rules, match_key, require_active_category, save_rule
 from accounting.tax import TaxCategoryError, calculate, explain, require_active_tax_category
 from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
@@ -26,6 +32,8 @@ AMOUNT_REASONS = {"missing_amount", "unrecognized_amount", "fractional_minor_uni
                   "multiple_amounts_without_headers", "multiple_currency_amounts", "ambiguous_direction",
                   "debit_sign_conflict", "credit_sign_conflict", "statement_totals_unreconciled"}
 CURRENCY_REASONS = {"missing_currency", "multiple_currency_amounts"}
+# A missing currency is resolved by any fallback; several currencies on one row always need the user's choice.
+AMBIGUOUS_CURRENCY_REASONS = {"multiple_currency_amounts"}
 NOT_TRANSACTION_REASONS = {"unrecognized_columns", "no_transaction_rows", "unreadable_page", "ocr_unavailable"}
 CONFIRMABLE_REASONS = {"overlap_candidate", "cross_scope_duplicate"}
 KNOWN_REASONS = DATE_REASONS | AMOUNT_REASONS | CURRENCY_REASONS | NOT_TRANSACTION_REASONS | CONFIRMABLE_REASONS
@@ -73,10 +81,17 @@ class ReviewError(ValueError):
     """A safe, user-displayable conflict (HTTP 409)."""
 
 
+# The account whose number matches the row's printed account identifier, within the batch's scope (at most one: unique key).
+_NUMBER_MATCH = f"m.scope_id = b.scope_id AND m.account_number_key = {account_number_sql('r.account_identifier')}"
+_DEFAULT_CURRENCY = "(SELECT json_extract(value_json, '$') FROM application_settings WHERE key = 'default_currency')"
+
 _ROWS = (
     "SELECT r.id, r.source_locator, r.transaction_date, r.description, r.account_identifier, r.debit_minor, r.credit_minor, "
     "r.currency, r.record_json, r.review_reasons_json, r.overlap_fingerprint, f.document_id, b.id AS batch_id, b.scope_id, "
-    "b.status AS batch_status, v.record_id AS reviewed, v.account_id, v.transaction_date AS o_date, v.description AS o_description, "
+    "b.status AS batch_status, v.record_id AS reviewed, COALESCE(v.account_id, m.id) AS account_id, v.account_id AS o_account_id, "
+    "CASE WHEN v.account_id IS NOT NULL THEN 'user' WHEN m.id IS NOT NULL THEN 'statement' END AS account_source, "
+    f"{_DEFAULT_CURRENCY} AS default_currency, "
+    "v.transaction_date AS o_date, v.description AS o_description, "
     "v.direction AS o_direction, v.amount_minor AS o_amount, v.currency AS o_currency, "
     "COALESCE(v.overlap_confirmed, 0) AS overlap_confirmed, COALESCE(v.cross_scope_confirmed, 0) AS cross_scope_confirmed, "
     "COALESCE(v.status, 'pending') AS review_status, a.name AS account_name, a.is_active AS account_active, "
@@ -84,7 +99,9 @@ _ROWS = (
     "v.category_id, cat.name AS category_name, cat.is_active AS category_active, "
     "v.tax_category_id, tc.name AS tax_name, tc.treatment AS tax_treatment, tc.rate_bp AS tax_rate_bp, tc.is_active AS tax_active "
     "FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id JOIN import_batches b ON b.id = f.batch_id "
-    "LEFT JOIN import_record_reviews v ON v.record_id = r.id LEFT JOIN bank_accounts a ON a.id = v.account_id "
+    "LEFT JOIN import_record_reviews v ON v.record_id = r.id "
+    f"LEFT JOIN bank_accounts m ON v.account_id IS NULL AND {_NUMBER_MATCH} "
+    "LEFT JOIN bank_accounts a ON a.id = COALESCE(v.account_id, m.id) "
     "LEFT JOIN expense_categories cat ON cat.id = v.category_id AND cat.scope_id = b.scope_id "
     "LEFT JOIN tax_categories tc ON tc.id = v.tax_category_id AND tc.scope_id = b.scope_id "
 )
@@ -113,8 +130,23 @@ def _effective(row: sqlite3.Row) -> dict[str, Any]:
         "description": pick(row["o_description"], row["description"]),
         "direction": pick(row["o_direction"], staged_direction),
         "amount_minor": pick(row["o_amount"], staged_amount),
-        "currency": pick(row["o_currency"], row["currency"]),
+        "currency": _currency(row)[0],
     }
+
+
+def _currency(row: sqlite3.Row) -> tuple[str | None, str | None]:
+    """(effective currency, where it came from): review, file, account, default; (None, None) when none applies."""
+    if row["o_currency"] is not None:
+        return row["o_currency"], "review"
+    if row["currency"]:
+        return row["currency"], "file"
+    if set(json.loads(row["review_reasons_json"] or "[]")) & AMBIGUOUS_CURRENCY_REASONS:
+        return None, None  # several currencies were printed: no fallback picks one of them
+    if row["account_id"] and row["account_scope"] == row["scope_id"] and row["account_currency"]:
+        return row["account_currency"], "account"
+    if row["default_currency"]:
+        return row["default_currency"], "default"
+    return None, None
 
 
 def _valid_date(value: str) -> bool:
@@ -141,20 +173,26 @@ def _match_keys(identifier: str | None, account_id: str | None, effective: dict[
     return keys
 
 
-_CORRECTED = "(v.transaction_date IS NOT NULL OR v.description IS NOT NULL OR v.direction IS NOT NULL OR v.amount_minor IS NOT NULL OR v.currency IS NOT NULL)"
+# Changed from what the importer fingerprinted: a correction, or no stated currency (the importer skips those rows).
+_CORRECTED = ("(v.transaction_date IS NOT NULL OR v.description IS NOT NULL OR v.direction IS NOT NULL OR v.amount_minor IS NOT NULL "
+              "OR v.currency IS NOT NULL OR r.currency IS NULL)")
 _STAGED_AMOUNT = ("COALESCE(r.debit_minor, r.credit_minor, "
                   "CASE WHEN json_valid(r.record_json) THEN json_extract(r.record_json, '$.unsigned_amount_minor') END)")
 # Non-excluded staged rows of a scope whose effective (date, amount) may be in :dates x :amounts, with their
 # effective values. Rows without a date or amount correction are narrowed on the date index and the amount
 # before any join; corrected rows come from the (small) reviews table.
 _CANDIDATES = (
-    "SELECT r.id, f.document_id, r.account_identifier, v.account_id, COALESCE(v.status, 'pending') AS status, "
+    "SELECT r.id, f.document_id, r.account_identifier, COALESCE(v.account_id, m.id) AS account_id, COALESCE(v.status, 'pending') AS status, "
     f"{_CORRECTED} AS corrected, COALESCE(v.transaction_date, r.transaction_date) AS transaction_date, "
     "COALESCE(v.description, r.description) AS description, "
     "COALESCE(v.direction, CASE WHEN r.debit_minor IS NOT NULL THEN 'debit' WHEN r.credit_minor IS NOT NULL THEN 'credit' END) AS direction, "
-    f"COALESCE(v.amount_minor, {_STAGED_AMOUNT}) AS amount_minor, COALESCE(v.currency, r.currency) AS currency "
+    f"COALESCE(v.amount_minor, {_STAGED_AMOUNT}) AS amount_minor, COALESCE(v.currency, r.currency, "
+    "CASE WHEN r.review_reasons_json NOT LIKE '%multiple_currency_amounts%' THEN COALESCE(a.currency, "
+    f"{_DEFAULT_CURRENCY}) END) AS currency "
     "FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id JOIN import_batches b ON b.id = f.batch_id "
     "LEFT JOIN import_record_reviews v ON v.record_id = r.id "
+    f"LEFT JOIN bank_accounts m ON v.account_id IS NULL AND {_NUMBER_MATCH} "
+    "LEFT JOIN bank_accounts a ON a.id = COALESCE(v.account_id, m.id) AND a.scope_id = b.scope_id "
     "WHERE b.scope_id = :scope AND COALESCE(v.status, 'pending') <> 'excluded' AND ("
     f"(r.transaction_date IN (SELECT value FROM json_each(:dates)) AND {_STAGED_AMOUNT} IN (SELECT value FROM json_each(:amounts)) "
     "AND v.transaction_date IS NULL AND v.amount_minor IS NULL) "
@@ -206,7 +244,8 @@ def _effective_overlaps(connection: sqlite3.Connection, scope_id: str, rows: lis
     targets = {}
     for record_id, (row, pair) in pending.items():
         if pair in collisions:
-            corrected = any(row[name] is not None for name in ("o_date", "o_description", "o_direction", "o_amount", "o_currency"))
+            corrected = (any(row[name] is not None for name in ("o_date", "o_description", "o_direction", "o_amount", "o_currency"))
+                         or not row["currency"])
             targets[record_id] = (_match_keys(row["account_identifier"], row["account_id"], _effective(row)), row["document_id"], corrected)
     query = {"scope": scope_id, "dates": json.dumps(sorted({d for d, _ in collisions})),
              "amounts": json.dumps(sorted({a for _, a in collisions}))}
@@ -263,7 +302,7 @@ def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[di
         codes.add("currency_unsupported")
     elif row["account_currency"] and effective["currency"] != row["account_currency"]:
         codes.add("account_currency_mismatch")
-    if reasons & CURRENCY_REASONS and row["o_currency"] is None:
+    if reasons & AMBIGUOUS_CURRENCY_REASONS and row["o_currency"] is None:
         codes.add("currency_needs_review")
     if ("overlap_candidate" in reasons or overlapped) and not row["overlap_confirmed"]:
         codes.add("overlap_unconfirmed")
@@ -313,7 +352,8 @@ def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool, rules: dic
         "category": effective_category(row, rules),
         "tax": effective_tax(row),
         "review": {
-            "account_id": row["account_id"], "account_name": row["account_name"], "category_id": row["category_id"],
+            "account_id": row["account_id"], "account_name": row["account_name"], "account_source": row["account_source"],
+            "category_id": row["category_id"],
             "tax_category_id": row["tax_category_id"],
             "transaction_date": row["o_date"], "description": row["o_description"], "direction": row["o_direction"],
             "amount_minor": row["o_amount"], "currency": row["o_currency"],
@@ -321,6 +361,7 @@ def _decorate(row: sqlite3.Row, has_evidence: bool, overlapped: bool, rules: dic
             "status": row["review_status"],
         },
         "effective": _effective(row),
+        "currency_source": _currency(row)[1],
         "findings": findings,
         "eligible": row["review_status"] == "pending" and not findings,
     }
@@ -438,7 +479,7 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
             raise (ImportErrorDetail(NOT_FOUND) if exc.status == 404 else ReviewError(str(exc))) from exc
     remember = bool(changes.get("remember_category"))
     current = {
-        "account_id": row["account_id"], "category_id": row["category_id"], "tax_category_id": row["tax_category_id"],
+        "account_id": row["o_account_id"], "category_id": row["category_id"], "tax_category_id": row["tax_category_id"],
         "transaction_date": row["o_date"], "description": row["o_description"],
         "direction": row["o_direction"], "amount_minor": row["o_amount"], "currency": row["o_currency"],
         "overlap_confirmed": bool(row["overlap_confirmed"]), "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),

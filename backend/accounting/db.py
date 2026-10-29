@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -386,6 +386,16 @@ ACCOUNT_TYPES = ("chequing", "savings", "credit_card", "cash", "other")
 def account_name_key(name: str) -> str:
     """Uniqueness key for account names within a scope: whitespace collapsed, case-insensitive."""
     return " ".join(name.split()).casefold()
+
+
+def account_number_key(number: str) -> str:
+    """Matching key for an account number: spaces and dashes removed, upper case (the same rule as ``ACCOUNT_NUMBER_SQL``)."""
+    return number.replace(" ", "").replace("-", "").upper()
+
+
+def account_number_sql(column: str) -> str:
+    """The SQL form of ``account_number_key`` for a staged row's printed account identifier."""
+    return f"upper(replace(replace({column}, ' ', ''), '-', ''))"
 
 
 def _migration_4(connection: sqlite3.Connection) -> None:
@@ -766,6 +776,35 @@ def _verify_transfer_schema(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[9] = _migration_9
+
+
+def _migration_10(connection: sqlite3.Connection) -> None:
+    """Account numbers as printed on statements, so staged rows can be matched to the account they belong to.
+
+    Additive only. Both columns start empty for every existing account: the legacy ``account_identifier`` is
+    kept as it is and is not copied, so no account is matched until the user enters its number. The key (spaces
+    and dashes removed, upper case) is unique within a scope, so a printed number matches at most one account.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        ALTER TABLE bank_accounts ADD COLUMN account_number TEXT
+            CHECK (account_number IS NULL OR length(trim(account_number)) BETWEEN 4 AND 40);
+        ALTER TABLE bank_accounts ADD COLUMN account_number_key TEXT;
+        CREATE UNIQUE INDEX bank_accounts_number_uq ON bank_accounts(scope_id, account_number_key)
+            WHERE account_number_key IS NOT NULL;
+        CREATE TRIGGER bank_accounts_number_insert BEFORE INSERT ON bank_accounts
+        WHEN (NEW.account_number IS NULL) <> (NEW.account_number_key IS NULL) BEGIN
+            SELECT RAISE(ABORT, 'an account number and its key are set together');
+        END;
+        CREATE TRIGGER bank_accounts_number_update BEFORE UPDATE OF account_number, account_number_key ON bank_accounts
+        WHEN (NEW.account_number IS NULL) <> (NEW.account_number_key IS NULL) BEGIN
+            SELECT RAISE(ABORT, 'an account number and its key are set together');
+        END;
+        """
+    )
+
+
+_MIGRATIONS[10] = _migration_10
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

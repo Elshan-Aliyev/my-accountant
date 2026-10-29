@@ -9,6 +9,8 @@ export type Account = {
   account_type: AccountType;
   account_type_label: string;
   currency: string;
+  /** As printed on statements (e.g. a masked card number); staged rows carrying it are matched to this account. */
+  account_number: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -31,6 +33,28 @@ export function validateAccountName(name: string): string | null {
   // eslint-disable-next-line no-control-regex
   if (cleaned.length < 1 || cleaned.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) return NAME_RULE;
   return null;
+}
+
+const NUMBER_RULE = "Enter the account number as printed on statements: 4 to 40 letters, digits, spaces or dashes, with at least 4 digits.";
+
+/** Same rule as the server. Empty means "no account number" and is allowed. */
+export function validateAccountNumber(text: string): string | null {
+  const cleaned = text.split(/\s+/).filter(Boolean).join(" ");
+  if (!cleaned) return null;
+  if (cleaned.length < 4 || cleaned.length > 40 || !/^[A-Za-z0-9 *-]+$/.test(text) || (cleaned.match(/\d/g) ?? []).length < 4) return NUMBER_RULE;
+  return null;
+}
+
+/** Matching key, the server's rule: spaces and dashes removed, upper case. */
+export function accountNumberKey(text: string): string {
+  return text.replace(/[ -]/g, "").toUpperCase();
+}
+
+/** The account that already has this printed number, if any. */
+export function accountWithNumber(accounts: Account[], number: string | null | undefined): Account | undefined {
+  if (!number) return undefined;
+  const key = accountNumberKey(number);
+  return accounts.find((item) => item.account_number !== null && accountNumberKey(item.account_number) === key);
 }
 
 function sortKey(account: Account): string {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  applyRecordUpdate, buildReviewPatch, formatMinor, parseAmountInput, reviewFormFrom, summarizeValidation,
+  accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, formatMinor, parseAmountInput, reviewFormFrom, summarizeValidation,
   type ReviewedRecord, type ValidationResult,
 } from "../../src/staging.ts";
 
@@ -11,11 +11,12 @@ function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
   return {
     id: "r1", batch_id: "b1", scope_id: "default-personal", transaction_date: null, description: "Synthetic Staged",
     debit_minor: null, credit_minor: null, currency: null,
-    review: { account_id: null, account_name: null, category_id: null, tax_category_id: null, transaction_date: null, description: null, direction: null,
+    review: { account_id: null, account_name: null, account_source: null, category_id: null, tax_category_id: null, transaction_date: null, description: null, direction: null,
       amount_minor: null, currency: null, overlap_confirmed: false, cross_scope_confirmed: false, status: "pending" },
     effective: { transaction_date: null, description: "Synthetic Staged", direction: null, amount_minor: null, currency: null },
     category: { id: null, name: null, source: null, rule_id: null },
     tax: { id: null, name: null, treatment: "undetermined", rate_bp: null, source: null, calculation: null, explanation: "" },
+    currency_source: null,
     findings: [{ code: "account_missing", field: "account_id", message: "Choose the account this transaction belongs to." }],
     eligible: false,
     ...overrides,
@@ -33,7 +34,7 @@ test("amounts are entered in dollars and cents and stored as whole cents", () =>
 });
 
 test("only changed fields are sent; clearing a correction sends null", () => {
-  const original = record({ review: { ...record().review, account_id: "a1", transaction_date: "2026-02-04" } });
+  const original = record({ review: { ...record().review, account_id: "a1", account_source: "user", transaction_date: "2026-02-04" } });
   const form = reviewFormFrom(original);
   assert.deepEqual(buildReviewPatch(original, form), {});
   assert.deepEqual(buildReviewPatch(original, { ...form, account_id: "a2", amount: "19.99", direction: "debit" }),
@@ -69,4 +70,21 @@ test("a saved row updates only the page it belongs to", () => {
   assert.equal(applyRecordUpdate(page, saved, "default-personal", "b2"), page);  // another batch is open
   assert.equal(applyRecordUpdate(page, { ...saved, scope_id: "default-business" }, "default-personal", "b1"), page);
   assert.equal(applyRecordUpdate(null, saved, "default-personal", "b1"), null);
+});
+
+test("an account matched by the statement number is kept unless another account is chosen", () => {
+  const matched = record({ review: { ...record().review, account_id: "card", account_name: "Synthetic Card", account_source: "statement" } });
+  const form = reviewFormFrom(matched);
+  assert.equal(form.account_id, ""); // "" = use the statement match; it is not saved as a choice
+  assert.deepEqual(buildReviewPatch(matched, form), {});
+  assert.deepEqual(buildReviewPatch(matched, { ...form, account_id: "other" }), { account_id: "other" });
+});
+
+test("where the account and currency came from is explained", () => {
+  assert.match(accountSourceText(record({ review: { ...record().review, account_name: "Synthetic Card", account_source: "statement" } })) ?? "", /account number printed on the statement/);
+  assert.equal(accountSourceText(record()), null);
+  assert.match(currencySourceText({ effective: { ...record().effective, currency: "CAD" }, currency_source: "account" }) ?? "", /CAD.*account/);
+  assert.match(currencySourceText({ effective: { ...record().effective, currency: "USD" }, currency_source: "default" }) ?? "", /USD.*default currency/);
+  assert.equal(currencySourceText({ effective: { ...record().effective, currency: "EUR" }, currency_source: "file" }), null);
+  assert.equal(currencySourceText({ effective: record().effective, currency_source: null }), null);
 });

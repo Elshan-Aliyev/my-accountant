@@ -3,7 +3,9 @@
 An account belongs to exactly one accounting scope for its whole life: its scope cannot change and it is
 deactivated rather than deleted, so its ID is never reused and existing transaction references stay valid.
 Every lookup is resolved within the requested scope; an ID from another scope behaves exactly like one
-that does not exist. Audit events record the scope, type, currency and status, never the account name.
+that does not exist. An optional account number, as printed on statements, lets staged rows that carry the same
+number be matched to the account; it is unique within a scope. Audit events record the scope, type, currency and
+status, never the account name or number.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ import sqlite3
 import uuid
 from typing import Any
 
-from accounting.db import ACCOUNT_TYPES, account_name_key
+from accounting.db import ACCOUNT_TYPES, account_name_key, account_number_key
 
 ACCOUNT_TYPE_LABELS = {
     "chequing": "Chequing",
@@ -27,6 +29,7 @@ assert tuple(ACCOUNT_TYPE_LABELS) == ACCOUNT_TYPES
 NOT_FOUND = "Account not found"
 DUPLICATE_NAME = "An account with this name already exists in this accounting scope."
 CURRENCY_LOCKED = "The currency of an account that is already in use cannot be changed."
+DUPLICATE_NUMBER = "Another account in this accounting scope already has this account number."
 
 
 class AccountError(ValueError):
@@ -44,7 +47,7 @@ def clean_name(name: str) -> str:
 def _payload(row: sqlite3.Row) -> dict[str, Any]:
     return {"id": row["id"], "scope_id": row["scope_id"], "name": row["name"], "account_type": row["account_type"],
             "account_type_label": ACCOUNT_TYPE_LABELS[row["account_type"]], "currency": row["currency"],
-            "is_active": bool(row["is_active"]), "created_at": row["created_at"], "updated_at": row["updated_at"]}
+            "account_number": row["account_number"], "is_active": bool(row["is_active"]), "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
 
 def _require_scope(connection: sqlite3.Connection, scope_id: str) -> None:
@@ -72,6 +75,16 @@ def _name_taken(connection: sqlite3.Connection, scope_id: str, key: str, except_
     ).fetchone() is not None
 
 
+def _number_taken(connection: sqlite3.Connection, scope_id: str, key: str | None, except_id: str | None = None) -> bool:
+    return key is not None and connection.execute(
+        "SELECT 1 FROM bank_accounts WHERE scope_id = ? AND account_number_key = ? AND id IS NOT ?", (scope_id, key, except_id)
+    ).fetchone() is not None
+
+
+def clean_number(number: str | None) -> str | None:
+    return None if number is None else " ".join(number.split())
+
+
 def list_accounts(connection: sqlite3.Connection, scope_id: str) -> list[dict[str, Any]]:
     _require_scope(connection, scope_id)
     rows = connection.execute(
@@ -83,17 +96,23 @@ def get_account(connection: sqlite3.Connection, scope_id: str, account_id: str) 
     return _payload(_row(connection, scope_id, account_id))
 
 
-def create_account(connection: sqlite3.Connection, scope_id: str, name: str, account_type: str, currency: str) -> dict[str, Any]:
+def create_account(connection: sqlite3.Connection, scope_id: str, name: str, account_type: str, currency: str,
+                   account_number: str | None = None) -> dict[str, Any]:
     _require_scope(connection, scope_id)
     name = clean_name(name)
     key = account_name_key(name)
     if _name_taken(connection, scope_id, key):
         raise AccountError(DUPLICATE_NAME, 409)
+    number = clean_number(account_number)
+    number_key = None if number is None else account_number_key(number)
+    if _number_taken(connection, scope_id, number_key):
+        raise AccountError(DUPLICATE_NUMBER, 409)
     account_id = str(uuid.uuid4())
     try:
         connection.execute(
-            "INSERT INTO bank_accounts(id,scope_id,name,name_key,account_type,currency) VALUES (?,?,?,?,?,?)",
-            (account_id, scope_id, name, key, account_type, currency))
+            "INSERT INTO bank_accounts(id,scope_id,name,name_key,account_type,currency,account_number,account_number_key) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (account_id, scope_id, name, key, account_type, currency, number, number_key))
         _audit(connection, "account_created", account_id,
                {"scope_id": scope_id, "account_type": account_type, "currency": currency, "is_active": True})
         connection.commit()
@@ -104,11 +123,13 @@ def create_account(connection: sqlite3.Connection, scope_id: str, name: str, acc
 
 
 def update_account(connection: sqlite3.Connection, scope_id: str, account_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-    """Change name, type and/or currency. Unchanged values are ignored; no change writes nothing."""
+    """Change name, type, currency and/or account number (None clears it). Unchanged values are ignored; no change writes nothing."""
     row = _row(connection, scope_id, account_id)
     updates: dict[str, Any] = {}
     if "name" in changes and clean_name(changes["name"]) != row["name"]:
         updates["name"] = clean_name(changes["name"])
+    if "account_number" in changes and clean_number(changes["account_number"]) != row["account_number"]:
+        updates["account_number"] = clean_number(changes["account_number"])
     for field in ("account_type", "currency"):
         if field in changes and changes[field] != row[field]:
             updates[field] = changes[field]
@@ -116,6 +137,10 @@ def update_account(connection: sqlite3.Connection, scope_id: str, account_id: st
         return _payload(row)
     if "name" in updates and _name_taken(connection, scope_id, account_name_key(updates["name"]), account_id):
         raise AccountError(DUPLICATE_NAME, 409)
+    if "account_number" in updates:
+        updates["account_number_key"] = None if updates["account_number"] is None else account_number_key(updates["account_number"])
+        if _number_taken(connection, scope_id, updates["account_number_key"], account_id):
+            raise AccountError(DUPLICATE_NUMBER, 409)
     if "currency" in updates and connection.execute(
             "SELECT 1 FROM transactions WHERE account_id = ? AND scope_id = ? LIMIT 1", (account_id, scope_id)).fetchone():
         raise AccountError(CURRENCY_LOCKED, 409)
@@ -128,7 +153,7 @@ def update_account(connection: sqlite3.Connection, scope_id: str, account_id: st
             (*updates.values(), account_id, scope_id))
         visible = {field: updates[field] for field in ("account_type", "currency") if field in updates}
         _audit(connection, "account_updated", account_id,
-               {"scope_id": scope_id, "changed_fields": sorted(f for f in updates if f != "name_key"), **visible},
+               {"scope_id": scope_id, "changed_fields": sorted(f for f in updates if f not in ("name_key", "account_number_key")), **visible},
                before={field: row[field] for field in visible})
         connection.commit()
     except BaseException:

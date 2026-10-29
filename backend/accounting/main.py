@@ -31,6 +31,7 @@ from accounting.categories import (
     rename_category,
 )
 from accounting.db import connect, migrate
+from accounting.settings import get_settings, set_default_currency
 from accounting.tax import (
     TaxCategoryError,
     create_tax_category,
@@ -151,14 +152,34 @@ def _valid_name(value: str) -> str:
     return cleaned
 
 
+def _valid_account_number(value: str | None) -> str | None:
+    """As printed on statements: 4-40 characters of letters, digits, spaces, dashes and * (masked digits), with at least 4 digits."""
+    if value is None:
+        return None
+    cleaned = " ".join(value.split())
+    if not (4 <= len(cleaned) <= 40 and all(ch.isascii() and (ch.isalnum() or ch in " -*") for ch in value)
+            and sum(ch.isdigit() for ch in cleaned) >= 4):
+        raise ValueError("Enter the account number as printed on statements: 4 to 40 letters, digits, spaces or dashes, "
+                         "with at least 4 digits.")
+    return cleaned
+
+
 class AccountCreate(BaseModel):
-    # Unknown fields (scope_id, is_active, account numbers, ...) are rejected, not ignored.
+    # Unknown fields (scope_id, is_active, legacy identifiers, ...) are rejected, not ignored.
     model_config = ConfigDict(extra="forbid")
     name: str
     account_type: AccountType
     currency: Currency
+    account_number: str | None = None
 
     _name = field_validator("name")(_valid_name)
+    _number = field_validator("account_number")(_valid_account_number)
+
+
+class SettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    default_currency: Currency | None
+
 
 
 def _valid_category_name(value: str) -> str:
@@ -235,11 +256,16 @@ class AccountUpdate(BaseModel):
     name: str | None = None
     account_type: AccountType | None = None
     currency: Currency | None = None
+    # null clears the number; omitted leaves it unchanged
+    account_number: str | None = None
 
     _name = field_validator("name")(lambda value: value if value is None else _valid_name(value))
+    _number = field_validator("account_number")(_valid_account_number)
 
     def changes(self) -> dict:
         changes = self.model_dump(exclude_none=True)
+        if "account_number" in self.model_fields_set:
+            changes["account_number"] = self.account_number
         if not changes:
             raise ValueError("Nothing to change.")
         return changes
@@ -684,7 +710,7 @@ def get_one_account(scope_id: str, account_id: str) -> dict:
 def register_account(scope_id: str, request: AccountCreate) -> dict:
     try:
         with _connection() as connection:
-            return create_account(connection, scope_id, request.name, request.account_type, request.currency)
+            return create_account(connection, scope_id, request.name, request.account_type, request.currency, request.account_number)
     except AccountError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
@@ -709,6 +735,18 @@ def deactivate(scope_id: str, account_id: str) -> dict:
             return deactivate_account(connection, scope_id, account_id)
     except AccountError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/settings")
+def read_settings() -> dict:
+    with _connection() as connection:
+        return get_settings(connection)
+
+
+@app.patch("/settings")
+def change_settings(request: SettingsUpdate) -> dict:
+    with _connection() as connection:
+        return set_default_currency(connection, request.default_currency)
 
 
 @app.post("/_internal/shutdown")

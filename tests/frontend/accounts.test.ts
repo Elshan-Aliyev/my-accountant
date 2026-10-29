@@ -2,13 +2,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ACCOUNT_INVALID, applyAccountChange, errorDetailMessage, validateAccountName, type Account } from "../../src/accounts.ts";
+import { ACCOUNT_INVALID, accountNumberKey, accountWithNumber, applyAccountChange, errorDetailMessage, validateAccountName, validateAccountNumber, type Account } from "../../src/accounts.ts";
 import { createHistoryLoader, type HistoryView } from "../../src/historyLoader.ts";
 
 function account(id: string, scope_id: string, overrides: Partial<Account> = {}): Account {
   return {
     id, scope_id, name: `Synthetic ${id}`, account_type: "chequing", account_type_label: "Chequing", currency: "CAD",
-    is_active: true, created_at: "2026-10-27T00:00:00.000Z", updated_at: "2026-10-27T00:00:00.000Z", ...overrides,
+    account_number: null, is_active: true, created_at: "2026-10-27T00:00:00.000Z", updated_at: "2026-10-27T00:00:00.000Z", ...overrides,
   };
 }
 
@@ -62,4 +62,22 @@ test("switching scope clears the account list and ignores a stale response", asy
   pending[0].resolve([account("p1", "default-personal")]);
   await personalLoad;
   assert.deepEqual(views[views.length - 1].items.map((item) => item.id), ["b1"]);
+});
+
+test("account numbers follow the server's rules", () => {
+  assert.equal(validateAccountNumber("5446 12XX XXXX 0897"), null);
+  assert.equal(validateAccountNumber("  01234-5678901 "), null);
+  assert.equal(validateAccountNumber(""), null); // optional
+  for (const bad of ["12", "XXXX XXXX", "5446/0897", "5446\n0897", "1".repeat(41), "５４４６ 0897"]) {
+    assert.match(validateAccountNumber(bad) ?? "", /account number/, bad);
+  }
+});
+
+test("account numbers match regardless of spaces, dashes and case", () => {
+  assert.equal(accountNumberKey(" 5446-12xx XXXX 0897 "), "544612XXXXXX0897");
+  const card = account("c", "default-personal", { account_number: "5446 12XX XXXX 0897" });
+  const plain = account("p", "default-personal", { account_number: null });
+  assert.equal(accountWithNumber([plain, card], "544612xxxxxx0897")?.id, "c");
+  assert.equal(accountWithNumber([plain, card], "9999"), undefined);
+  assert.equal(accountWithNumber([plain, card], null), undefined);
 });

@@ -5,8 +5,10 @@ import { postedCounts, type PostingResult } from "./posting.ts";
 
 export type Finding = { code: string; field: string; message: string };
 export type Review = {
+  /** The row's account: the user's choice, else the account whose number matches the one printed on the row. */
   account_id: string | null;
   account_name: string | null;
+  account_source: "user" | "statement" | null;
   category_id: string | null;
   tax_category_id: string | null;
   transaction_date: string | null;
@@ -36,6 +38,8 @@ export type ReviewedRecord = {
   currency: string | null;
   review: Review;
   effective: Effective;
+  /** Where the effective currency came from: a correction, the file, the account, or the default currency setting. */
+  currency_source: "review" | "file" | "account" | "default" | null;
   category: CategoryRef;
   tax: TaxRef;
   findings: Finding[];
@@ -91,7 +95,7 @@ export function formatMinor(minor: number): string {
 export function reviewFormFrom(record: ReviewedRecord): ReviewForm {
   const review = record.review;
   return {
-    account_id: review.account_id ?? "",
+    account_id: review.account_source === "user" ? review.account_id ?? "" : "",
     category_id: review.category_id ?? "",
     tax_category_id: review.tax_category_id ?? "",
     transaction_date: review.transaction_date ?? "",
@@ -125,10 +129,27 @@ export function buildReviewPatch(record: ReviewedRecord, form: ReviewForm): Reco
     amount_minor: amount,
     currency: text(form.currency),
   };
+  // A statement match is not a choice: compare the account with what the user chose (nothing, in that case).
+  const chosen = { ...review, account_id: review.account_source === "user" ? review.account_id : null };
   for (const [field, value] of Object.entries(wanted)) {
-    if (value !== (review as unknown as Record<string, unknown>)[field]) patch[field] = value;
+    if (value !== (chosen as unknown as Record<string, unknown>)[field]) patch[field] = value;
   }
   return patch;
+}
+
+/** Why the row has its account when the user did not choose one; null otherwise. */
+export function accountSourceText(record: Pick<ReviewedRecord, "review">): string | null {
+  return record.review.account_source === "statement"
+    ? `Matched to ${record.review.account_name ?? "an account"} by the account number printed on the statement.`
+    : null;
+}
+
+/** Why the row has its currency when neither the file nor the user stated one; null otherwise. */
+export function currencySourceText(record: Pick<ReviewedRecord, "effective" | "currency_source">): string | null {
+  const currency = record.effective.currency;
+  if (record.currency_source === "account") return `The file states no currency, so ${currency} comes from the row's account.`;
+  if (record.currency_source === "default") return `The file states no currency and the row has no account, so ${currency} comes from your default currency.`;
+  return null;
 }
 
 export function summarizeValidation(result: ValidationResult): string {

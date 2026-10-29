@@ -147,3 +147,21 @@ def test_statement_rows_keep_provenance_and_the_same_file_is_never_staged_twice(
     assert staged[0]["interpretation_notes"][0].startswith("Read from a deposit-account statement table")
     second = scan()
     assert records(client, PERSONAL, second["id"]) == []  # an exact repeat of the file is a duplicate, not new rows
+
+
+def test_card_rows_match_the_registered_card_by_its_printed_number(api):
+    client, _, tmp_path = api
+    folder = tmp_path / f"pdf-{uuid.uuid4().hex[:8]}"
+    folder.mkdir()
+    (folder / "card.pdf").write_bytes(card_statement())
+    token = client.post(f"/scopes/{PERSONAL}/imports/preview", json={"selected_folder": str(folder)}).json()["preview_token"]
+    batch = client.post(f"/scopes/{PERSONAL}/imports/scan", json={"selected_folder": str(folder), "preview_token": token}).json()
+    client.post(f"/scopes/{PERSONAL}/imports/{batch['id']}/process")
+    card = client.post(f"/scopes/{PERSONAL}/accounts", json={
+        "name": "Synthetic Card", "account_type": "credit_card", "currency": "CAD", "account_number": "5555 55XX XXXX 1234"}).json()
+    transactions = [r for r in records(client, PERSONAL, batch["id"]) if r["source_locator"].count(":") == 3]
+    assert len(transactions) == 5
+    for row in transactions:
+        assert (row["review"]["account_id"], row["review"]["account_source"]) == (card["id"], "statement")
+        assert (row["effective"]["currency"], row["currency_source"]) == ("CAD", "account")
+        assert not {"account_missing", "currency_missing", "currency_needs_review"} & {f["code"] for f in row["findings"]}
