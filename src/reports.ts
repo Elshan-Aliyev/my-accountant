@@ -28,12 +28,25 @@ export type CategorySummary = {
   currencies: SummaryCurrency[];
 };
 export type DateRange = { from: string; to: string };
-export type SummaryView = { scopeId: string; range: DateRange; data: CategorySummary | null; loading: boolean; error: string };
+/** What every summary response shares (used by the shared loader and status text). */
+export type ReportBase = { scope_id: string; date_from: string | null; date_to: string | null; transaction_count: number; transfer_candidate_count: number };
+export type SummaryView<T extends ReportBase = CategorySummary, Q extends DateRange = DateRange> = {
+  scopeId: string; range: Q; data: T | null; loading: boolean; error: string;
+};
+
+export type Period = "month" | "year";
+/** A month (YYYY-MM) or year (YYYY); null = transactions without a valid date. */
+export type SummaryPeriod = SummaryFigures & { period: string | null };
+export type PeriodCurrency = { currency: string; periods: SummaryPeriod[]; transfers: SummaryFigures | null; totals: SummaryFigures };
+export type PeriodSummary = ReportBase & { period: Period; amount_unknown_count: number; currencies: PeriodCurrency[] };
+export type PeriodRange = DateRange & { period: Period };
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export const SUMMARY_COLUMNS = [
   "Expense Category", "Transactions", "Money out", "Money in", "Net cash flow", "HST (known)", "Before HST (known)",
   "Tax undetermined", "Undetermined cash flow",
 ] as const;
+export const PERIOD_COLUMNS = ["Period", ...SUMMARY_COLUMNS.slice(1)] as const;
 const UNKNOWN = "—";
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -78,47 +91,62 @@ export function summaryCategoryLabel(category: SummaryCategory): string {
   return category.category ?? "Uncategorized";
 }
 
-export function candidateNotice(data: CategorySummary): string {
+export function candidateNotice(data: ReportBase, rows = "category rows"): string {
   const n = data.transfer_candidate_count;
   if (!n) return "";
-  return `${n} possible transfer${n === 1 ? "" : "s"} await${n === 1 ? "s" : ""} review in Transfers; until confirmed, ${n === 1 ? "it stays" : "they stay"} in the category rows below.`;
+  return `${n} possible transfer${n === 1 ? "" : "s"} await${n === 1 ? "s" : ""} review in Transfers; until confirmed, ${n === 1 ? "it stays" : "they stay"} in the ${rows} below.`;
 }
 
-export function rangeLabel(data: CategorySummary): string {
+export function periodSummaryPath(scopeId: string, range: PeriodRange): string {
+  const params = new URLSearchParams({ period: range.period });
+  if (range.from) params.set("date_from", range.from);
+  if (range.to) params.set("date_to", range.to);
+  return `/scopes/${encodeURIComponent(scopeId)}/reports/period-summary?${params.toString()}`;
+}
+
+/** "2026-05" -> "May 2026", "2026" -> "2026", null -> "No date". */
+export function periodLabel(period: string | null): string {
+  if (period === null) return "No date";
+  const match = /^(\d{4})-(\d{2})$/.exec(period);
+  return match ? `${MONTHS[Number(match[2]) - 1]} ${match[1]}` : period;
+}
+
+export function rangeLabel(data: ReportBase): string {
   if (data.date_from && data.date_to) return `${data.date_from} to ${data.date_to}`;
   if (data.date_from) return `from ${data.date_from}`;
   if (data.date_to) return `up to ${data.date_to}`;
   return "all dates";
 }
 
-export function summaryStatus(view: SummaryView): string {
+export function summaryStatus<T extends ReportBase, Q extends DateRange>(view: SummaryView<T, Q>): string {
   if (view.error) return `The summary could not be loaded: ${view.error}`;
   if (view.loading || !view.data) return "Loading summary…";
   return view.data.transaction_count === 0 ? `No posted transactions for ${rangeLabel(view.data)}.` : "";
 }
 
-export type SummaryLoader = {
-  /** Show an empty, loading summary for the new scope at once (all dates), then load it. */
+export type SummaryLoader<Q extends DateRange = DateRange> = {
+  /** Show an empty, loading summary for the new scope at once (the initial selection), then load it. */
   switchScope: (scopeId: string) => Promise<void>;
-  /** Load the current scope for a date range that has already passed ``rangeProblem``. */
-  show: (range: DateRange) => Promise<void>;
+  /** Load the current scope for a selection that has already passed ``rangeProblem``. */
+  show: (range: Q) => Promise<void>;
   reload: () => Promise<void>;
 };
 
-/** Only the newest request for the selected scope is shown; late answers for another scope or range are dropped. */
-export function createSummaryLoader(
-  fetchSummary: (scopeId: string, range: DateRange, signal: AbortSignal) => Promise<CategorySummary>,
-  show: (view: SummaryView) => void,
-): SummaryLoader {
-  let view: SummaryView = { scopeId: "", range: { from: "", to: "" }, data: null, loading: false, error: "" };
+/** Only the newest request for the selected scope is shown; late answers for another scope or selection are dropped. */
+export function createSummaryLoader<T extends ReportBase = CategorySummary, Q extends DateRange = DateRange>(
+  fetchSummary: (scopeId: string, range: Q, signal: AbortSignal) => Promise<T>,
+  show: (view: SummaryView<T, Q>) => void,
+  initial: Q = { from: "", to: "" } as Q,
+): SummaryLoader<Q> {
+  let view: SummaryView<T, Q> = { scopeId: "", range: initial, data: null, loading: false, error: "" };
   let latest = 0;
   let controller: AbortController | null = null;
-  const update = (next: SummaryView) => {
+  const update = (next: SummaryView<T, Q>) => {
     view = next;
     show(next);
   };
 
-  const load = async (range: DateRange) => {
+  const load = async (range: Q) => {
     if (!view.scopeId) return;
     const scopeId = view.scopeId;
     const request = ++latest;
@@ -137,11 +165,10 @@ export function createSummaryLoader(
 
   return {
     switchScope(scopeId: string) {
-      const range = { from: "", to: "" };
-      update({ scopeId, range, data: null, loading: true, error: "" });
-      return load(range);
+      update({ scopeId, range: initial, data: null, loading: true, error: "" });
+      return load(initial);
     },
-    show: (range: DateRange) => load(range),
+    show: (range: Q) => load(range),
     reload: () => load(view.range),
   };
 }

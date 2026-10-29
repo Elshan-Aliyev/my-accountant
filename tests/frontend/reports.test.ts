@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryCategoryLabel, summaryPath, summaryStatus, toSummaryRow,
+  PERIOD_COLUMNS, SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, periodLabel, periodSummaryPath, rangeLabel, rangeProblem, summaryCategoryLabel, summaryPath, summaryStatus, toSummaryRow,
   type CategorySummary, type DateRange, type SummaryFigures, type SummaryView,
 } from "../../src/reports.ts";
 
@@ -91,4 +91,32 @@ test("unreviewed transfer candidates are announced, never silently excluded", ()
   assert.equal(candidateNotice(summary("s", 1, { transfer_candidate_count: 1 })),
     "1 possible transfer awaits review in Transfers; until confirmed, it stays in the category rows below.");
   assert.match(candidateNotice(summary("s", 1, { transfer_candidate_count: 2 })), /^2 possible transfers await review.*they stay/);
+});
+
+test("period rows are labelled and requested by month or year", () => {
+  assert.deepEqual([...PERIOD_COLUMNS], ["Period", ...SUMMARY_COLUMNS.slice(1)]);
+  assert.deepEqual([periodLabel("2026-01"), periodLabel("2025-12"), periodLabel("2026"), periodLabel(null)],
+    ["January 2026", "December 2025", "2026", "No date"]);
+  assert.equal(periodSummaryPath("a b", { period: "month", from: "", to: "" }), "/scopes/a%20b/reports/period-summary?period=month");
+  assert.equal(periodSummaryPath("s", { period: "year", from: "2025-01-01", to: "2026-12-31" }),
+    "/scopes/s/reports/period-summary?period=year&date_from=2025-01-01&date_to=2026-12-31");
+  assert.match(candidateNotice(summary("s", 1, { transfer_candidate_count: 1 }), "period rows"), /it stays in the period rows below\.$/);
+});
+
+test("a late answer for the previous period choice never replaces the current one", async () => {
+  type Range = { from: string; to: string; period: "month" | "year" };
+  const pending: Array<{ range: Range; resolve: (s: CategorySummary) => void }> = [];
+  const views: Array<{ range: Range; data: CategorySummary | null }> = [];
+  const loader = createSummaryLoader<CategorySummary, Range>(
+    (_scope, range) => new Promise((resolve) => pending.push({ range, resolve })),
+    (view) => views.push(view), { from: "", to: "", period: "month" });
+  void loader.switchScope("s");
+  assert.equal(pending[0].range.period, "month");
+  void loader.show({ from: "", to: "", period: "year" });
+  pending[0].resolve(summary("s", 9)); // the month answer arrives after "year" was chosen
+  await Promise.resolve();
+  assert.equal(views.at(-1)?.data, null);
+  pending[1].resolve(summary("s", 2));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual([views.at(-1)?.data?.transaction_count, views.at(-1)?.range.period], [2, "year"]);
 });

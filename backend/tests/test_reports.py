@@ -214,3 +214,12 @@ def test_confirmed_transfers_leave_the_category_rows_but_stay_in_the_total(api):
     assert sum(c["transaction_count"] for c in cad["categories"]) + cad["transfers"]["transaction_count"] == cad["totals"]["transaction_count"]
     one_leg = summary(client, PERSONAL, date_from="2026-05-11").json()["currencies"][0]["transfers"]
     assert figures(one_leg) == (1, 0, 50000, 50000, 0, None, None, 1, 50000)  # a range can cut a transfer; its leg is still a transfer
+
+
+def test_a_date_range_never_matches_a_malformed_stored_date(api):
+    client, db_path, _ = api
+    seed(db_path, PERSONAL, [("not-a-date", "CAD", 100, 0, "undetermined", None, None),  # sorts after "2026-…" as text
+                             ("2026-05-01", "CAD", 200, 0, "undetermined", None, None)])
+    assert summary(client, PERSONAL).json()["transaction_count"] == 2  # without a range, every row is still counted
+    ranged = summary(client, PERSONAL, date_from="2026-01-01").json()
+    assert ranged["transaction_count"] == 1 and ranged["currencies"][0]["totals"]["money_out_minor"] == 200

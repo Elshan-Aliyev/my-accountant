@@ -40,7 +40,7 @@ from accounting.tax import (
 )
 from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
-from accounting.reports import ReportError, category_summary
+from accounting.reports import ReportError, category_summary, period_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
@@ -550,6 +550,18 @@ def undo_transfer(scope_id: str, link_id: str) -> dict:
             return undo(connection, scope_id, link_id)
     except TransferError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/reports/period-summary")
+def get_period_summary(scope_id: str, period: str = "month", date_from: str | None = None, date_to: str | None = None) -> dict:
+    """Read-only posted-ledger totals by calendar month or year; confirmed transfers and unknown tax kept apart."""
+    try:
+        with _connection() as connection:
+            return period_summary(connection, scope_id, period, date_from, date_to)
+    except ReportError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _category_error(exc: CategoryError) -> HTTPException:

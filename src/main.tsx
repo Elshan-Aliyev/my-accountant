@@ -8,6 +8,7 @@ import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDe
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
+import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
@@ -170,6 +171,16 @@ function App() {
       setSummaryView,
     );
   }
+  const [periodView, setPeriodView] = useState<SummaryView<PeriodSummary, PeriodRange>>({ scopeId: "", range: { from: "", to: "", period: "month" }, data: null, loading: false, error: "" });
+  const [periodRange, setPeriodRange] = useState<PeriodRange>({ from: "", to: "", period: "month" });
+  const periodLoader = useRef<SummaryLoader<PeriodRange> | null>(null);
+  if (!periodLoader.current) {
+    // Read-only: GET requests only. Late answers for another scope, range or grouping are dropped.
+    periodLoader.current = createSummaryLoader<PeriodSummary, PeriodRange>(
+      (scope, range, signal) => request<PeriodSummary>(configRef.current, periodSummaryPath(scope, range), { signal }),
+      setPeriodView, { from: "", to: "", period: "month" },
+    );
+  }
   const [exportRange, setExportRange] = useState<DateRange>({ from: "", to: "" });
   const [exportPreview, setExportPreview] = useState<{ key: string; data: ExportPreview | null; error: string }>({ key: "", data: null, error: "" });
   const [exportChosenCurrency, setExportChosenCurrency] = useState("");
@@ -268,6 +279,8 @@ function App() {
       void registerLoader.current?.switchScope(scopeId);
       setSummaryRange({ from: "", to: "" });
       void summaryLoader.current?.switchScope(scopeId);
+      setPeriodRange({ from: "", to: "", period: "month" });
+      void periodLoader.current?.switchScope(scopeId);
       setTransferMessage("");
       void transferLoader.current?.switchScope(scopeId);
       setExportRange({ from: "", to: "" });
@@ -423,6 +436,7 @@ function App() {
       setTransferBusy(false);
       void transferLoader.current?.reload();
       void summaryLoader.current?.reload();
+      void periodLoader.current?.reload();
     }
   };
 
@@ -514,6 +528,7 @@ function App() {
       if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(summarizePosting(result));
       void registerLoader.current?.reload();
       void summaryLoader.current?.reload();
+      void periodLoader.current?.reload();
       void transferLoader.current?.reload();
     } catch (reason) {
       if (!isShown()) return;
@@ -821,6 +836,9 @@ function App() {
   const visibleSummary = summaryView.scopeId === scopeId ? summaryView : { scopeId, range: { from: "", to: "" }, data: null, loading: true, error: "" };
   const summaryRangeProblem = rangeProblem(summaryRange);
   const exportRangeProblem = rangeProblem(exportRange);
+  const visiblePeriod: SummaryView<PeriodSummary, PeriodRange> = periodView.scopeId === scopeId ? periodView : { scopeId, range: { from: "", to: "", period: "month" }, data: null, loading: true, error: "" };
+  const periodRangeProblem = rangeProblem(periodRange);
+  const periodMessage = serviceOnline ? summaryStatus(visiblePeriod) : "Connect to the local service to see the period summary.";
   const visibleExportPreview = exportPreview.key === exportKey ? exportPreview.data : null;
 
   const visibleTransfers = transferView.scopeId === scopeId ? transferView : { scopeId, data: null, loading: true, error: "" };
@@ -841,6 +859,7 @@ function App() {
         <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
         <a className="nav-item" href="#transfers"><span className="nav-icon">⇄</span> Transfers</a>
         <a className="nav-item" href="#category-summary"><span className="nav-icon">Σ</span> Category summary</a>
+        <a className="nav-item" href="#period-summary"><span className="nav-icon">▦</span> Period summary</a>
         <div className="sidebar-bottom">
           <span className={`service-dot ${serviceOnline ? "online" : ""}`} />
           <span>{serviceOnline ? "Local service connected" : "Local service offline"}</span>
@@ -1281,6 +1300,45 @@ function App() {
                 <tbody>
                   {group.categories.map((category) => (
                     <tr key={category.category_id ?? "uncategorized"}>{toSummaryRow(category, group.currency, summaryCategoryLabel(category)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                  ))}
+                  {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
+                  <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </section>
+
+        <section className="register-section" id="period-summary">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Period summary</h2></div>
+            <button className="subtle-button" onClick={() => void periodLoader.current?.reload()} disabled={!serviceOnline || visiblePeriod.loading}>Refresh <span>↻</span></button>
+          </div>
+          <p className="accounts-intro">The Category summary's figures by calendar month or year of the transaction date. Confirmed transfers are shown on their own row, and HST totals include only transactions whose tax is known. Unconfirmed transfers stay in their periods, so these remain cash-flow totals, not income or expenses. Months or years with no posted transactions are not listed.</p>
+          <div className="summary-filter">
+            <label>Group by<select aria-label="Group by" value={periodRange.period} onChange={(e) => setPeriodRange({ ...periodRange, period: e.target.value as Period })}>
+              <option value="month">Month</option>
+              <option value="year">Year</option>
+            </select></label>
+            <label>From<input type="date" aria-label="Period from date" value={periodRange.from} onChange={(e) => setPeriodRange({ ...periodRange, from: e.target.value })} /></label>
+            <label>To<input type="date" aria-label="Period to date" value={periodRange.to} onChange={(e) => setPeriodRange({ ...periodRange, to: e.target.value })} /></label>
+            <button className="primary-button" onClick={() => void periodLoader.current?.show(periodRange)} disabled={!serviceOnline || visiblePeriod.loading || !!periodRangeProblem}>Show periods</button>
+            <button className="subtle-button" aria-label="Period summary: all dates" onClick={() => { const all = { ...periodRange, from: "", to: "" }; setPeriodRange(all); void periodLoader.current?.show(all); }} disabled={!serviceOnline || visiblePeriod.loading}>All dates</button>
+          </div>
+          {periodRangeProblem && <div className="detail-empty register-error">{periodRangeProblem}</div>}
+          {periodMessage && <div className={`detail-empty ${visiblePeriod.error ? "register-error" : ""}`}>{periodMessage}</div>}
+          {!!visiblePeriod.data?.transaction_count && (
+            <div className="summary-meta">{`Showing ${visiblePeriod.data.period === "year" ? "years" : "months"} · ${rangeLabel(visiblePeriod.data)} · ${visiblePeriod.data.transaction_count} posted transactions${visiblePeriod.data.amount_unknown_count ? ` · ${visiblePeriod.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
+          )}
+          {!!visiblePeriod.data && !!candidateNotice(visiblePeriod.data, "period rows") && <div className="detail-empty summary-notice">{candidateNotice(visiblePeriod.data, "period rows")}</div>}
+          {visiblePeriod.data?.currencies.map((group) => (
+            <div className="register-scroll summary-block" role="region" aria-label={`Period summary ${group.currency}`} tabIndex={0} key={group.currency}>
+              <table className="register-table summary-table">
+                <caption>{group.currency}</caption>
+                <thead><tr>{PERIOD_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                <tbody>
+                  {group.periods.map((row) => (
+                    <tr key={row.period ?? "no-date"}>{toSummaryRow(row, group.currency, periodLabel(row.period)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
                   ))}
                   {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
                   <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
