@@ -1118,9 +1118,6 @@ function App() {
           </section>
           </>}
           {appView.tab === "categories" && <>
-
-          </>}
-          {appView.tab === "tax" && <>
           <section className="accounts-section categories-section">
             <div className="section-heading-row">
               <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories</h2></div>
@@ -1196,6 +1193,8 @@ function App() {
             })()}
           </section>
 
+          </>}
+          {appView.tab === "tax" && <>
           <section className="accounts-section categories-section">
             <div className="section-heading-row">
               <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · TAX CATEGORIES</span><h2>Tax categories</h2></div>
