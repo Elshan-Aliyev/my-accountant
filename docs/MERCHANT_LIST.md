@@ -2,7 +2,7 @@
 
 **Branch:** `merchant-list` (from `category-rules` at `944ea35`). Schema 11. Not released or installed.
 
-A fixed, versioned list (`backend/accounting/merchant_list.py`, version `2026-10-ca-1`) of about 340 well-known Canadian merchant keys. Each key maps to a starter category name: gas stations → Fuel, grocers → Groceries, restaurants and coffee chains → Restaurants & Coffee, carriers → Phone & Internet, utilities, pharmacies, retailers, subscriptions, travel, exact bank-fee phrases, and others. It ships with the app and is never edited by the user.
+A fixed, versioned list (`backend/accounting/merchant_list.py`, version `2026-10-ca-1`) of 333 well-known Canadian merchant keys. Each key maps to a starter category name: gas stations → Fuel, grocers → Groceries, restaurants and coffee chains → Restaurants & Coffee, carriers → Phone & Internet, utilities, pharmacies, retailers, subscriptions, travel, exact bank-fee phrases, and others. It ships with the app and is never edited by the user.
 
 ## When an entry applies to a row
 
