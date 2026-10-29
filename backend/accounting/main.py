@@ -25,6 +25,8 @@ from accounting.categories import (
     CategoryError,
     create_category,
     deactivate_category,
+    add_starter_categories,
+    change_rule_category,
     deactivate_rule,
     list_categories,
     list_rules,
@@ -174,6 +176,11 @@ class AccountCreate(BaseModel):
 
     _name = field_validator("name")(_valid_name)
     _number = field_validator("account_number")(_valid_account_number)
+
+
+class RuleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category_id: str = Field(min_length=1, max_length=100)
 
 
 class SettingsUpdate(BaseModel):
@@ -612,6 +619,15 @@ def add_category(scope_id: str, request: CategoryRequest) -> dict:
         raise _category_error(exc) from exc
 
 
+@app.post("/scopes/{scope_id}/categories/starter")
+def add_starter(scope_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return add_starter_categories(connection, scope_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
 @app.patch("/scopes/{scope_id}/categories/{category_id}")
 def edit_category(scope_id: str, category_id: str, request: CategoryRequest) -> dict:
     try:
@@ -675,6 +691,15 @@ def get_vendor_rules(scope_id: str) -> list[dict]:
     try:
         with _connection() as connection:
             return list_rules(connection, scope_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.patch("/scopes/{scope_id}/vendor-rules/{rule_id}")
+def repoint_vendor_rule(scope_id: str, rule_id: str, request: RuleUpdate) -> dict:
+    try:
+        with _connection() as connection:
+            return change_rule_category(connection, scope_id, rule_id, request.category_id)
     except CategoryError as exc:
         raise _category_error(exc) from exc
 

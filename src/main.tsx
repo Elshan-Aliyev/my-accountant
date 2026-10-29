@@ -6,14 +6,14 @@ import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, errorDetailMessage, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
 import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./settings";
-import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
-import { applyCategoryChange, categoryLabel, validateCategoryName, type Category, type VendorRule } from "./categories";
+import { applyCategoryChange, categoryLabel, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
@@ -215,7 +215,7 @@ function App() {
   const [editingCategory, setEditingCategory] = useState<{ id: string; name: string } | null>(null);
   const [categoryMessage, setCategoryMessage] = useState("");
   const [categoryBusy, setCategoryBusy] = useState(false);
-  const [rememberCategory, setRememberCategory] = useState(false);
+  const [rememberCategory, setRememberCategory] = useState(true);
   const [taxCategories, setTaxCategories] = useState<HistoryView<TaxCategory>>({ scopeId: "", items: [], loading: false });
   const [newTax, setNewTax] = useState<{ name: string; treatment: TaxTreatment; rate: string }>({ name: "", treatment: "included", rate: "" });
   const [editingTax, setEditingTax] = useState<{ id: string; name: string } | null>(null);
@@ -433,6 +433,40 @@ function App() {
     );
   };
 
+  const addStarterCategories = async () => {
+    if (!(await ask("Add the starter expense categories to this scope? Names you already have (active or not) are skipped and nothing is renamed. Categories never set tax treatment."))) return;
+    const scope = scopeId;
+    setCategoryBusy(true);
+    setCategoryMessage("");
+    try {
+      const result = await request<{ created: number; skipped: number; categories: Category[] }>(backendConfig, `/scopes/${encodeURIComponent(scope)}/categories/starter`, { method: "POST" });
+      if (shown.current.scope !== scope) return;
+      setCategories((current) => (current.scopeId === scope ? { ...current, items: result.categories } : current));
+      setCategoryMessage(result.created ? `Added ${result.created} starter ${result.created === 1 ? "category" : "categories"}${result.skipped ? `; ${result.skipped} already existed` : ""}.` : "All starter categories already exist in this scope.");
+    } catch (reason) {
+      setCategoryMessage(reason instanceof Error ? reason.message : "The starter categories could not be added.");
+    } finally {
+      setCategoryBusy(false);
+    }
+  };
+
+  const changeRuleCategory = async (rule: VendorRule, categoryId: string) => {
+    if (!categoryId || categoryId === rule.category_id) return;
+    const scope = scopeId;
+    setCategoryBusy(true);
+    setCategoryMessage("");
+    try {
+      await request<VendorRule>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules/${encodeURIComponent(rule.id)}`, { method: "PATCH", body: JSON.stringify({ category_id: categoryId }) });
+      setCategoryMessage("Rule changed. Unposted rows that use it now get the new category; posted transactions are not changed.");
+      await rulesLoader.current?.load();
+      if (activeBatch) void refreshShownRows();
+    } catch (reason) {
+      setCategoryMessage(reason instanceof Error ? reason.message : "The rule could not be changed.");
+    } finally {
+      setCategoryBusy(false);
+    }
+  };
+
   const retireRule = async (rule: VendorRule) => {
     if (!(await ask(`Stop suggesting “${rule.category_name}” for “${rule.match_text}”? Rows you already categorized yourself are not changed.`))) return;
     const scope = scopeId;
@@ -599,7 +633,7 @@ function App() {
     let patch: Record<string, string | number | boolean | null>;
     try {
       patch = { ...buildReviewPatch(selectedRecord, reviewForm), ...extra };
-      if (rememberCategory && reviewForm.category_id && !("excluded" in extra)) patch.remember_category = true;
+      if (rememberWanted(patch, rememberCategory) && !("excluded" in extra)) patch.remember_category = true;
     } catch (reason) {
       return setReviewMessage(reason instanceof Error ? reason.message : "Check the entered values.");
     }
@@ -617,12 +651,13 @@ function App() {
       setRecordPage((page) => applyRecordUpdate(page, saved, scope, batch));
       setReviewMessage(saved.eligible ? "Saved. This row is ready." : "Saved. See what still needs attention.");
       if (patch.remember_category) {
-        setRememberCategory(false);
-        setReviewMessage("Saved. Rows with the same description now use this category unless you choose another.");
+        setRememberCategory(true);
+        setReviewMessage("Saved. Other rows from the same merchant now use this category unless you choose another (see Settings → Categories and rules).");
         void rulesLoader.current?.load();
         const rows = await request<RecordPage>(backendConfig, batchPanelPaths(activeBatch, recordPageNumber, reviewFilter, false).records);
         if (shown.current.scope === scope && shown.current.batch === batch) setRecordPage(rows);
       }
+      void rulesLoader.current?.load(); // a rule's count of unposted rows may have changed
       if (validation) await checkReadiness();
     } catch (reason) {
       setReviewMessage(reason instanceof Error ? reason.message : "The row could not be saved.");
@@ -895,7 +930,7 @@ function App() {
     setCategoryMessage("");
     setEditingTax(null);
     setTaxMessage("");
-    setRememberCategory(false);
+    setRememberCategory(true);
     setReviewForm(null);
     setReviewMessage("");
     setValidation(null);
@@ -1041,10 +1076,11 @@ function App() {
             <div className="section-heading-row">
               <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories</h2></div>
             </div>
-            <p className="accounts-intro">Choose a category while reviewing a row. "Remember for this description" creates a vendor rule that suggests the same category for rows with exactly the same description. Tax treatment is not set by categories.</p>
+            <p className="accounts-intro">Choose a category while reviewing a row. "Remember for this merchant" (on by default) saves a vendor rule, so other rows from the same merchant get the same category, whatever the store number or town. Your own choice on a row always wins. Tax treatment is not set by categories.</p>
             <div className="account-form">
               <label>Name<input value={newCategoryName} maxLength={80} placeholder="e.g. Office supplies" onChange={(event) => setNewCategoryName(event.target.value)} disabled={!serviceOnline || categoryBusy} /></label>
               <button className="primary-button" onClick={() => void addCategory()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add category</button>
+              <button className="subtle-button" onClick={() => void addStarterCategories()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add starter categories</button>
             </div>
             {categoryMessage && <div className="notice account-notice">{categoryMessage}</div>}
             <div className="account-list">
@@ -1073,7 +1109,11 @@ function App() {
             <div className="account-list">
               {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
                 <div className="account-row" key={rule.id}>
-                  <span className="account-name"><strong>“{rule.match_text}”</strong><small>→ {rule.category_name}{rule.category_active ? "" : " (category inactive: rule not applied)"}</small></span>
+                  <span className="account-name"><strong>“{rule.match_text}”</strong><small>{ruleSummary(rule)}</small></span>
+                  <select aria-label={`Category for rule ${rule.match_text}`} value={rule.category_id} onChange={(event) => void changeRuleCategory(rule, event.target.value)} disabled={categoryBusy}>
+                    {!visibleCategories.some((item) => item.id === rule.category_id && item.is_active) && <option value={rule.category_id}>{rule.category_name} (inactive)</option>}
+                    {visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
                   <button className="subtle-button" onClick={() => void retireRule(rule)} disabled={categoryBusy}>Stop applying</button>
                 </div>
               ))}
@@ -1318,7 +1358,7 @@ function App() {
                           <p className="review-hint tax-explanation">{selectedRecord.tax.explanation}</p>
                           <label className="remember-category">
                             <input type="checkbox" checked={rememberCategory} disabled={locked || !reviewForm.category_id} onChange={(event) => setRememberCategory(event.target.checked)} />
-                            Remember for this description (rows with exactly the same description get this category unless you choose another)
+                            Remember for this merchant (other rows from the same merchant, whatever the store number or town, get this category unless you choose another)
                           </label>
                           <p className="review-hint"><a href={settingsHash("categories")}>Manage categories and vendor rules in Settings</a></p>
                           <div className="review-actions">

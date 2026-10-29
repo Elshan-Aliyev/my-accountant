@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyCategoryChange, categoryLabel, validateCategoryName, type Category } from "../../src/categories.ts";
-import { buildReviewPatch, reviewFormFrom, type ReviewedRecord } from "../../src/staging.ts";
+import { applyCategoryChange, categoryLabel, ruleSummary, validateCategoryName, type Category, type VendorRule } from "../../src/categories.ts";
+import { buildReviewPatch, rememberWanted, reviewFormFrom, type ReviewedRecord } from "../../src/staging.ts";
 
 function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
   return {
@@ -48,4 +48,21 @@ test("choosing or clearing a category sends only that change; a rule suggestion 
   assert.deepEqual(buildReviewPatch(ruled, { ...form, category_id: "c2" }), { category_id: "c2" });
   const chosen = record({ review: { ...record().review, category_id: "c2" } });
   assert.deepEqual(buildReviewPatch(chosen, { ...reviewFormFrom(chosen), category_id: "" }), { category_id: null });
+});
+
+test("a rule says what it matches and how many unposted rows it categorizes", () => {
+  const rule = { id: "v1", scope_id: "default-personal", match_text: "tim hortons", match_kind: "merchant", category_id: "c1",
+    category_name: "Restaurants & Coffee", category_active: true, is_active: true, pending_matches: 3, updated_at: "" } as VendorRule;
+  assert.equal(ruleSummary(rule), "Any description from “tim hortons” → Restaurants & Coffee · 3 unposted rows");
+  assert.equal(ruleSummary({ ...rule, match_kind: "exact", match_text: "x #1", pending_matches: 1 }), "Exactly “x #1” → Restaurants & Coffee · 1 unposted row");
+  assert.equal(ruleSummary({ ...rule, category_active: false, pending_matches: 0 }),
+    "Any description from “tim hortons” → Restaurants & Coffee (category inactive: rule not applied)");
+  assert.equal(categoryLabel({ id: "c1", name: "Meals", source: "rule", rule_id: "v1", rule_match: "tim hortons" }), "Meals (vendor rule)");
+});
+
+test("a rule is learned only when a category is newly chosen and remembering is on", () => {
+  assert.equal(rememberWanted({ category_id: "c2" }, true), true);
+  assert.equal(rememberWanted({ category_id: "c2" }, false), false);
+  assert.equal(rememberWanted({ category_id: null }, true), false); // clearing a category teaches nothing
+  assert.equal(rememberWanted({ account_id: "a2" }, true), false); // saving other fields never re-creates a stopped rule
 });

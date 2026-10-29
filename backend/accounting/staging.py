@@ -21,7 +21,7 @@ from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.db import account_number_sql
-from accounting.categories import CategoryError, active_rules, match_key, require_active_category, save_rule
+from accounting.categories import CategoryError, active_rules, merchant_key, require_active_category, rule_for, save_rule
 from accounting.tax import TaxCategoryError, calculate, explain, require_active_tax_category
 from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 
@@ -322,13 +322,15 @@ def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[di
 
 
 def effective_category(row: sqlite3.Row, rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """The row's own category choice, else the active exact vendor rule for its effective description, else none."""
+    """The row's own category choice, else the active vendor rule for its effective description (exact key, then
+    merchant key), else none. ``rule_match`` is the key the rule matched on."""
     if row["category_id"]:
-        return {"id": row["category_id"], "name": row["category_name"], "source": "user", "rule_id": None}
-    rule = rules.get(match_key(_effective(row)["description"]))
+        return {"id": row["category_id"], "name": row["category_name"], "source": "user", "rule_id": None, "rule_match": None}
+    rule = rule_for(rules, _effective(row)["description"])
     if rule:
-        return {"id": rule["category_id"], "name": rule["category_name"], "source": "rule", "rule_id": rule["rule_id"]}
-    return {"id": None, "name": None, "source": None, "rule_id": None}
+        return {"id": rule["category_id"], "name": rule["category_name"], "source": "rule", "rule_id": rule["rule_id"],
+                "rule_match": rule["match"]}
+    return {"id": None, "name": None, "source": None, "rule_id": None, "rule_match": None}
 
 
 def effective_tax(row: sqlite3.Row) -> dict[str, Any]:
@@ -487,7 +489,7 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
     }
     proposed = current | {key: value for key, value in changes.items() if key in current}
     changed = sorted(key for key in current if proposed[key] != current[key])
-    rule_key = match_key(proposed["description"] if proposed["description"] is not None else row["description"])
+    rule_key = merchant_key(proposed["description"] if proposed["description"] is not None else row["description"])
     if remember and not (proposed["category_id"] and rule_key):
         raise ReviewError(REMEMBER_NEEDS)
     if not changed and not remember:

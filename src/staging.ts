@@ -152,6 +152,11 @@ export function currencySourceText(record: Pick<ReviewedRecord, "effective" | "c
   return null;
 }
 
+/** Learn a vendor rule only when this save newly chooses a category (never on other edits, never on clearing). */
+export function rememberWanted(patch: Record<string, unknown>, remember: boolean): boolean {
+  return remember && typeof patch.category_id === "string" && patch.category_id !== "";
+}
+
 export function summarizeValidation(result: ValidationResult): string {
   const { counts } = result;
   if (result.posting) return `Posted: ${postedCounts(result.posting)}.`;

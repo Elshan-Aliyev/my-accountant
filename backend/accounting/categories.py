@@ -1,10 +1,12 @@
-"""Scope-owned expense categories and exact vendor rules.
+"""Scope-owned expense categories, the optional starter set, and vendor rules.
 
 A category belongs to one accounting scope for its whole life and is deactivated, never deleted. A vendor rule
-maps one normalized description (whitespace collapsed, case folded: the same normalization as duplicate
-matching) to one category of the same scope. Rules only suggest: a row's own category choice always wins, a
-rule applies only while both it and its category are active, and nothing is posted because of a rule.
-Audit events record IDs and status, never category names or descriptions.
+maps a key to one category of the same scope. New rules store a *merchant key*: the normalized description
+(whitespace collapsed, case folded) without store numbers, reference codes and a trailing province, so one rule
+covers every branch of a merchant. Rules saved earlier hold the whole normalized description; a row is matched
+on that exact key first and on its merchant key second. Rules only suggest: a row's own category choice always
+wins, a rule applies only while both it and its category are active, and nothing is posted because of a rule.
+Audit events record IDs, status and counts, never category names, keys or descriptions.
 """
 
 from __future__ import annotations
@@ -19,6 +21,17 @@ from accounting.db import account_name_key
 NOT_FOUND = "Category not found"
 RULE_NOT_FOUND = "Vendor rule not found"
 DUPLICATE_NAME = "A category with this name already exists in this accounting scope."
+INACTIVE_CATEGORY = "This category is inactive. Choose an active category."
+# An optional starting point, added only when the user asks, per scope. Expense categories only: income, refunds
+# and transfers are not expense categories, "uncategorized" is the absence of one, and no name implies tax treatment.
+STARTER_CATEGORIES = (
+    "Groceries", "Restaurants & Coffee", "Transportation", "Fuel", "Vehicle Maintenance", "Housing & Rent", "Utilities",
+    "Phone & Internet", "Insurance", "Healthcare & Pharmacy", "Personal Care", "Household & Home", "Clothing & Shopping",
+    "Office Supplies", "Software & Subscriptions", "Professional Services", "Bank Fees & Interest",
+    "Travel & Accommodation", "Entertainment & Recreation", "Education", "Taxes & Government Fees", "Donations",
+)
+_PROVINCES = {"ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"}
+_CARD_PREFIXES = ("pos purchase ", "debit purchase ", "visa debit purchase ", "pos ")
 
 
 class CategoryError(ValueError):
@@ -32,6 +45,47 @@ class CategoryError(ValueError):
 def match_key(description: str | None) -> str:
     """The exact-match key of a description for vendor rules ('' when there is nothing to match)."""
     return re.sub(r"\s+", " ", (description or "").strip()).casefold()
+
+
+def merchant_key(description: str | None) -> str:
+    """The merchant part of a description: the exact key without store numbers, reference codes and a trailing province.
+
+    Only numbers, codes and a few card-terminal prefixes are removed, never words of the name. When nothing
+    name-like (3+ letters) would remain, the exact key is returned unchanged.
+    """
+    exact = match_key(description)
+    text = exact
+    for prefix in _CARD_PREFIXES:
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    tokens: list[str] = []
+    for token in text.split(" "):
+        head, star, tail = token.partition("*")
+        if star and sum(ch.isdigit() for ch in tail) >= 3:  # "amazon.ca*2k4lm8rt1", "******4421": a reference
+            if head:
+                tokens.append(head)
+            break
+        if tokens and (token.startswith("#") or sum(ch.isdigit() for ch in token) >= 3):  # a store or phone number
+            break
+        tokens.append(token)
+    while tokens and not any(ch.isalnum() for ch in tokens[-1]):
+        tokens.pop()
+    if len(tokens) > 2 and tokens[-1] in _PROVINCES:
+        tokens.pop()
+    key = " ".join(tokens)
+    return key if sum(ch.isalpha() for ch in key) >= 3 else exact
+
+
+def rule_for(rules: dict[str, dict[str, Any]], description: str | None) -> dict[str, Any] | None:
+    """The applicable rule for a description: on its exact key first, else on its merchant key."""
+    exact = match_key(description)
+    if not exact:
+        return None
+    if exact in rules:
+        return rules[exact] | {"match": exact}
+    key = merchant_key(description)
+    return rules[key] | {"match": key} if key in rules else None
 
 
 def _audit(connection: sqlite3.Connection, action: str, entity_type: str, entity_id: str, after: dict[str, Any],
@@ -132,7 +186,29 @@ def require_active_category(connection: sqlite3.Connection, scope_id: str, categ
     if row is None:
         raise CategoryError(NOT_FOUND, 404)
     if not row["is_active"]:
-        raise CategoryError("This category is inactive. Choose an active category.", 409)
+        raise CategoryError(INACTIVE_CATEGORY, 409)
+
+
+def add_starter_categories(connection: sqlite3.Connection, scope_id: str) -> dict[str, Any]:
+    """Create each starter category whose name the scope does not already use (active or not); change nothing else.
+
+    Repeating it creates nothing and writes nothing. Existing categories are never renamed or reactivated.
+    """
+    _require_scope(connection, scope_id)
+    missing = [name for name in STARTER_CATEGORIES if not _name_taken(connection, scope_id, account_name_key(name))]
+
+    def insert():
+        for name in missing:
+            category_id = str(uuid.uuid4())
+            connection.execute("INSERT INTO expense_categories(id, scope_id, name, name_key) VALUES (?,?,?,?)",
+                               (category_id, scope_id, name, account_name_key(name)))
+            _audit(connection, "category_created", "expense_category", category_id, {"scope_id": scope_id, "is_active": True})
+        _audit(connection, "starter_categories_added", "accounting_scope", scope_id,
+               {"scope_id": scope_id, "created": len(missing), "skipped": len(STARTER_CATEGORIES) - len(missing)})
+
+    if missing:
+        _write(connection, insert)
+    return {"created": len(missing), "skipped": len(STARTER_CATEGORIES) - len(missing), "categories": list_categories(connection, scope_id)}
 
 
 # --- vendor rules -----------------------------------------------------------------------------------------
@@ -146,10 +222,28 @@ def active_rules(connection: sqlite3.Connection, scope_id: str) -> dict[str, dic
                 (scope_id,))}
 
 
-def _rule_payload(row: sqlite3.Row) -> dict[str, Any]:
-    return {"id": row["id"], "scope_id": row["scope_id"], "match_text": row["match_key"], "category_id": row["category_id"],
+def _rule_payload(row: sqlite3.Row, pending_matches: int = 0) -> dict[str, Any]:
+    key = row["match_key"]
+    return {"id": row["id"], "scope_id": row["scope_id"], "match_text": key,
+            "match_kind": "merchant" if merchant_key(key) == key else "exact", "category_id": row["category_id"],
             "category_name": row["name"], "category_active": bool(row["category_active"]), "is_active": bool(row["is_active"]),
-            "updated_at": row["updated_at"]}
+            "pending_matches": pending_matches, "updated_at": row["updated_at"]}
+
+
+def _pending_matches(connection: sqlite3.Connection, scope_id: str) -> dict[str, int]:
+    """rule ID -> how many unposted, included rows of the scope currently take their category from that rule."""
+    rules = active_rules(connection, scope_id)
+    counts: dict[str, int] = {}
+    if not rules:
+        return counts
+    for (description,) in connection.execute(
+            "SELECT COALESCE(v.description, r.description) FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id "
+            "JOIN import_batches b ON b.id = f.batch_id LEFT JOIN import_record_reviews v ON v.record_id = r.id "
+            "WHERE b.scope_id = ? AND COALESCE(v.status, 'pending') = 'pending' AND v.category_id IS NULL", (scope_id,)):
+        rule = rule_for(rules, description)
+        if rule:
+            counts[rule["rule_id"]] = counts.get(rule["rule_id"], 0) + 1
+    return counts
 
 
 _RULES = ("SELECT r.*, c.name, c.is_active AS category_active FROM vendor_rules r JOIN expense_categories c "
@@ -158,7 +252,9 @@ _RULES = ("SELECT r.*, c.name, c.is_active AS category_active FROM vendor_rules 
 
 def list_rules(connection: sqlite3.Connection, scope_id: str) -> list[dict[str, Any]]:
     _require_scope(connection, scope_id, RULE_NOT_FOUND)
-    return [_rule_payload(row) for row in connection.execute(_RULES + "WHERE r.scope_id = ? ORDER BY r.is_active DESC, r.match_key", (scope_id,))]
+    counts = _pending_matches(connection, scope_id)
+    return [_rule_payload(row, counts.get(row["id"], 0))
+            for row in connection.execute(_RULES + "WHERE r.scope_id = ? ORDER BY r.is_active DESC, r.match_key", (scope_id,))]
 
 
 def save_rule(connection: sqlite3.Connection, scope_id: str, key: str, category_id: str) -> str:
@@ -177,6 +273,18 @@ def save_rule(connection: sqlite3.Connection, scope_id: str, key: str, category_
     _audit(connection, "vendor_rule_saved", "vendor_rule", rule_id, {"scope_id": scope_id, "category_id": category_id, "is_active": True},
            before={"category_id": existing["category_id"]} if existing else None)
     return rule_id
+
+
+def change_rule_category(connection: sqlite3.Connection, scope_id: str, rule_id: str, category_id: str) -> dict[str, Any]:
+    """Point an active rule at another active category of its scope. Only unposted rows change; posted ones never do."""
+    _require_scope(connection, scope_id, RULE_NOT_FOUND)
+    row = connection.execute(_RULES + "WHERE r.id = ? AND r.scope_id = ? AND r.is_active = 1", (rule_id, scope_id)).fetchone()
+    if row is None:
+        raise CategoryError(RULE_NOT_FOUND, 404)
+    require_active_category(connection, scope_id, category_id)
+    _write(connection, lambda: save_rule(connection, scope_id, row["match_key"], category_id))
+    row = connection.execute(_RULES + "WHERE r.id = ?", (rule_id,)).fetchone()
+    return _rule_payload(row, _pending_matches(connection, scope_id).get(rule_id, 0))
 
 
 def deactivate_rule(connection: sqlite3.Connection, scope_id: str, rule_id: str) -> dict[str, Any]:

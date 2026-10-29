@@ -1,20 +1,23 @@
-/** Expense categories and exact vendor rules, owned by one accounting scope. */
+/** Expense categories and vendor rules (merchant or exact description), owned by one accounting scope. */
 import type { HistoryView } from "./historyLoader.ts";
 
 export type Category = { id: string; scope_id: string; name: string; is_active: boolean };
 export type VendorRule = {
   id: string;
   scope_id: string;
-  /** The normalized description the rule matches exactly. */
+  /** The key the rule matches: a merchant name (store numbers and province removed) or a whole description. */
   match_text: string;
+  match_kind: "merchant" | "exact";
   category_id: string;
   category_name: string;
   category_active: boolean;
   is_active: boolean;
+  /** Unposted, included rows that currently take their category from this rule. */
+  pending_matches: number;
   updated_at: string;
 };
-/** A row's effective category: its own choice ("user"), an exact vendor rule ("rule"), or none. */
-export type CategoryRef = { id: string | null; name: string | null; source: "user" | "rule" | null; rule_id: string | null };
+/** A row's effective category: its own choice ("user"), a vendor rule ("rule", matched on ``rule_match``), or none. */
+export type CategoryRef = { id: string | null; name: string | null; source: "user" | "rule" | null; rule_id: string | null; rule_match?: string | null };
 
 const NAME_RULE = "Enter a category name of 1 to 80 characters.";
 
@@ -28,6 +31,12 @@ export function validateCategoryName(name: string): string | null {
 export function categoryLabel(category: CategoryRef): string {
   if (!category.id || !category.name) return "Uncategorized";
   return category.source === "rule" ? `${category.name} (vendor rule)` : category.name;
+}
+
+export function ruleSummary(rule: VendorRule): string {
+  const match = rule.match_kind === "merchant" ? `Any description from “${rule.match_text}”` : `Exactly “${rule.match_text}”`;
+  if (!rule.category_active) return `${match} → ${rule.category_name} (category inactive: rule not applied)`;
+  return `${match} → ${rule.category_name} · ${rule.pending_matches} unposted ${rule.pending_matches === 1 ? "row" : "rows"}`;
 }
 
 const sortKey = (category: Category) => `${category.is_active ? 0 : 1}\u0000${category.name.toLowerCase()}`;
