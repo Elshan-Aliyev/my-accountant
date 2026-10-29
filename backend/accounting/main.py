@@ -40,6 +40,7 @@ from accounting.tax import (
 )
 from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
+from accounting.reports import ReportError, category_summary
 from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
 from accounting.imports import (
     NOT_FOUND,
@@ -446,6 +447,18 @@ def get_register(
             return list_transactions(connection, scope_id, page, page_size)
     except RegisterError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/reports/category-summary")
+def get_category_summary(scope_id: str, date_from: str | None = None, date_to: str | None = None) -> dict:
+    """Read-only posted-ledger totals by currency and expense category; known and undetermined tax are kept apart."""
+    try:
+        with _connection() as connection:
+            return category_summary(connection, scope_id, date_from, date_to)
+    except ReportError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _category_error(exc: CategoryError) -> HTTPException:

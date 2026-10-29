@@ -92,6 +92,14 @@ a.nav-item { text-decoration: none; }
 .register-table td { padding: 6px 8px; border-bottom: 1px solid #eef2ef; color: #26332b; vertical-align: top; }
 .register-table td.amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .register-error { color: #9b4f3f; }
+.summary-filter { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin: 0 0 12px; }
+.summary-filter label { display: flex; flex-direction: column; gap: 4px; font-size: 10px; color: #4e5d53; }
+.summary-filter input { font: inherit; font-size: 11px; padding: 6px 8px; border: 1px solid #d6dfd8; border-radius: 6px; }
+.summary-meta { font-size: 10px; color: #839087; margin: 0 0 8px; }
+.summary-block { margin-bottom: 12px; }
+.summary-table { min-width: 860px; }
+.summary-table caption { text-align: left; font-size: 10px; font-weight: 700; color: #4e5d53; padding: 7px 8px; }
+.summary-table tr.summary-total td { font-weight: 700; border-top: 1px solid #c9d4cc; }
 .accounts-intro { margin: 0 0 14px; color: var(--muted); font-size: 11px; }
 .account-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .account-form label { display: grid; gap: 4px; color: var(--muted); font-size: 10px; font-weight: 600; }

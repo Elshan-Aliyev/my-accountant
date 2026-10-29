@@ -6,6 +6,7 @@ import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, applyAccountChange, errorDetailMessage, validateAccountName, type Account, type AccountType } from "./accounts";
 import { applyRecordUpdate, buildReviewPatch, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { SUMMARY_COLUMNS, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, validateCategoryName, type Category, type VendorRule } from "./categories";
@@ -157,6 +158,16 @@ function App() {
       setRegisterView,
     );
   }
+  const [summaryView, setSummaryView] = useState<SummaryView>({ scopeId: "", range: { from: "", to: "" }, data: null, loading: false, error: "" });
+  const [summaryRange, setSummaryRange] = useState<DateRange>({ from: "", to: "" });
+  const summaryLoader = useRef<SummaryLoader | null>(null);
+  if (!summaryLoader.current) {
+    // Read-only: GET requests only. Late answers for another scope or an older range are dropped.
+    summaryLoader.current = createSummaryLoader(
+      (scope, range, signal) => request<CategorySummary>(configRef.current, summaryPath(scope, range), { signal }),
+      setSummaryView,
+    );
+  }
   const [categories, setCategories] = useState<HistoryView<Category>>({ scopeId: "", items: [], loading: false });
   const [vendorRules, setVendorRules] = useState<HistoryView<VendorRule>>({ scopeId: "", items: [], loading: false });
   const [newCategoryName, setNewCategoryName] = useState("");
@@ -236,6 +247,8 @@ function App() {
       void rulesLoader.current?.switchScope(scopeId);
       void taxLoader.current?.switchScope(scopeId);
       void registerLoader.current?.switchScope(scopeId);
+      setSummaryRange({ from: "", to: "" });
+      void summaryLoader.current?.switchScope(scopeId);
     }
   }, [scopeId]);
 
@@ -451,6 +464,7 @@ function App() {
       if (!resultIsShown(result, shown.current.scope, shown.current.batch)) return;
       if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(summarizePosting(result));
       void registerLoader.current?.reload();
+      void summaryLoader.current?.reload();
     } catch (reason) {
       if (!isShown()) return;
       setPostingMessage(postingFailureMessage(reason));
@@ -714,6 +728,9 @@ function App() {
   const visibleRegister = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "" };
   const registerMessage = serviceOnline ? registerStatus(visibleRegister) : "Connect to the local service to see transactions.";
   const registerPages = pageCount(visibleRegister.data?.total ?? 0, REGISTER_PAGE_SIZE);
+  const visibleSummary = summaryView.scopeId === scopeId ? summaryView : { scopeId, range: { from: "", to: "" }, data: null, loading: true, error: "" };
+  const summaryRangeProblem = rangeProblem(summaryRange);
+  const summaryMessage = serviceOnline ? summaryStatus(visibleSummary) : "Connect to the local service to see the summary.";
 
   return (
     <div className="app-shell">
@@ -727,6 +744,7 @@ function App() {
         <div className="nav-label">WORKSPACE</div>
         <div className="nav-item active"><span className="nav-icon">↥</span> Statement imports</div>
         <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
+        <a className="nav-item" href="#category-summary"><span className="nav-icon">Σ</span> Category summary</a>
         <div className="sidebar-bottom">
           <span className={`service-dot ${serviceOnline ? "online" : ""}`} />
           <span>{serviceOnline ? "Local service connected" : "Local service offline"}</span>
@@ -1082,6 +1100,39 @@ function App() {
             </div>
           )}
           <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
+        </section>
+
+        <section className="register-section" id="category-summary">
+          <div className="section-heading-row">
+            <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Category summary</h2></div>
+            <button className="subtle-button" onClick={() => void summaryLoader.current?.reload()} disabled={!serviceOnline || visibleSummary.loading}>Refresh <span>↻</span></button>
+          </div>
+          <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers between your own accounts are not identified yet, so these are cash-flow totals, not income or expenses, and nothing here decides whether HST is recoverable.</p>
+          <div className="summary-filter">
+            <label>From<input type="date" aria-label="Summary from date" value={summaryRange.from} onChange={(e) => setSummaryRange({ ...summaryRange, from: e.target.value })} /></label>
+            <label>To<input type="date" aria-label="Summary to date" value={summaryRange.to} onChange={(e) => setSummaryRange({ ...summaryRange, to: e.target.value })} /></label>
+            <button className="primary-button" onClick={() => void summaryLoader.current?.show(summaryRange)} disabled={!serviceOnline || visibleSummary.loading || !!summaryRangeProblem}>Show summary</button>
+            <button className="subtle-button" onClick={() => { setSummaryRange({ from: "", to: "" }); void summaryLoader.current?.show({ from: "", to: "" }); }} disabled={!serviceOnline || visibleSummary.loading}>All dates</button>
+          </div>
+          {summaryRangeProblem && <div className="detail-empty register-error">{summaryRangeProblem}</div>}
+          {summaryMessage && <div className={`detail-empty ${visibleSummary.error ? "register-error" : ""}`}>{summaryMessage}</div>}
+          {!!visibleSummary.data?.transaction_count && (
+            <div className="summary-meta">{`Showing ${rangeLabel(visibleSummary.data)} · ${visibleSummary.data.transaction_count} posted transactions${visibleSummary.data.amount_unknown_count ? ` · ${visibleSummary.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
+          )}
+          {visibleSummary.data?.currencies.map((group) => (
+            <div className="register-scroll summary-block" role="region" aria-label={`Category summary ${group.currency}`} tabIndex={0} key={group.currency}>
+              <table className="register-table summary-table">
+                <caption>{group.currency}</caption>
+                <thead><tr>{SUMMARY_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                <tbody>
+                  {group.categories.map((category) => (
+                    <tr key={category.category_id ?? "uncategorized"}>{toSummaryRow(category, group.currency, summaryCategoryLabel(category)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                  ))}
+                  <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
+                </tbody>
+              </table>
+            </div>
+          ))}
         </section>
 
         <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>
