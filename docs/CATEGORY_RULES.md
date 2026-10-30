@@ -88,3 +88,23 @@ A category chosen on a row always applies to that row only. It changes a rule on
 - Clearing the row's choice returns it to the rule or list.
 
 Tests: `test_merchant_list.py` (exceptions to the list and to a vendor rule; agreeing choices are not exceptions) and `categories.test.ts` (`rememberDefault`, `exceptionText`, the label). Backend 524 passed, frontend 80 passed.
+
+## Bank transaction-type prefixes
+
+Some banks start every card purchase with a transaction-type code and a terminal or card number, for example `C-IDP PURCHASE-6181 <merchant>`. The merchant key used to stop at that number, which left only `c-idp`. A rule saved with that key would have matched every debit purchase, whatever the merchant.
+
+`merchant_key` now removes a leading bank prefix first, together with any number attached to it:
+- **Codes on their own:** `C-IDP`, `IDP`, `OPOS`, `POS`, each optionally followed by `PURCHASE`, or by one word joined to a dash-number (e.g. `C-IDP <WORD>-1234`).
+- **Words only with PURCHASE:** `INTERAC PURCHASE`, `VISA DEBIT PURCHASE`, `DEBIT PURCHASE`. These words are not stripped on their own, so `INTERAC E-TRANSFER FEE` keeps its name.
+- **Example:** `C-IDP PURCHASE-6181 TIM HORTONS #2231` now gives `tim hortons`.
+- **No merchant after the prefix:** the exact description is kept as the key.
+
+The built-in merchant list uses the same key, so it now also recognises these lines.
+
+**Rules saved before this change** whose key is only a prefix (`is_prefix_only`) no longer match anything:
+- the rules list returns them with `prefix_only: true`;
+- Settings shows them highlighted with a warning to stop them and save the category again on a row of that merchant.
+
+They are not deactivated automatically.
+
+Tests: `backend/tests/test_category_library.py` (prefix keys, prefix-only rules and an imported C-IDP statement) and `tests/frontend/categories.test.ts`.

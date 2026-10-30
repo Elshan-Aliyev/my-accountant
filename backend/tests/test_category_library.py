@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from accounting.categories import STARTER_CATEGORIES, merchant_key
+from accounting.categories import STARTER_CATEGORIES, is_prefix_only, merchant_key
 from test_categorization import audit_payloads, category, rules
 from test_posting import post
 from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
@@ -41,9 +41,48 @@ def by_description(client, scope, batch_id):
     ("UBER EATS HELP.UBER.COM ON", "uber eats help.uber.com"),
     ("POS 1234", "pos 1234"),  # nothing name-like is left: the exact key is kept
     ("", ""),
+    # Bank transaction-type prefixes with their terminal or card number are not part of the merchant.
+    ("C-IDP PURCHASE-6181 SYNTHETIC GROCER", "synthetic grocer"),
+    ("C-IDP PURCHASE- 6181 SYNTHETIC GROCER TORONTO ON", "synthetic grocer toronto"),
+    ("C-IDP PURCHASE-6181 TIM HORTONS #2231", "tim hortons"),
+    ("C-IDP PURCHASE-6181 TABRIZ'S KITCHEN", "tabriz's kitchen"),
+    ("IDP PURCHASE 1234 SYNTHETIC BAKERY", "synthetic bakery"),
+    ("INTERAC PURCHASE SYNTHETIC CAFE", "synthetic cafe"),
+    ("VISA DEBIT PURCHASE - 5678 SYNTHETIC SHOP", "synthetic shop"),
+    ("OPOS 0042 SYNTHETIC DELI", "synthetic deli"),
+    ("C-IDP PURCHASE-6181", "c-idp purchase-6181"),  # no merchant at all: the exact key is kept
+    ("C-IDP REFUNDS-6181 SYNTHETIC SHOP", "synthetic shop"),  # another transaction word joined to the terminal number
+    ("POS COFFEE HOUSE", "coffee house"),
+    ("POS COFFEE-HOUSE 1234", "coffee-house"),  # a hyphenated name is not a transaction word
 ])
 def test_merchant_key_drops_store_numbers_references_and_province(description, key):
     assert merchant_key(description) == key
+
+
+@pytest.mark.parametrize("key,prefix_only", [
+    ("c-idp", True), ("c-idp purchase-", True), ("c-idp refunds-", True), ("c-idp purchase-6181", True), ("pos", True), ("visa debit purchase", True),
+    ("tim hortons", False), ("purchase interest", False), ("synthetic grocer", False),
+])
+def test_a_key_made_only_of_a_bank_prefix_is_recognised(key, prefix_only):
+    assert is_prefix_only(key) is prefix_only
+
+
+def test_a_rule_keyed_on_a_bank_prefix_is_flagged_and_matches_nothing(api):
+    client, db_path, _ = api
+    batch = import_csv(api, PERSONAL, HEADER + "2026-01-05,C-IDP PURCHASE-6181 SYNTHETIC GROCER,TEST-LIB,12.00,\n"
+                                              "2026-01-06,C-IDP PURCHASE-7300 SYNTHETIC GARAGE,TEST-LIB,40.00,\n")
+    groceries = category(client, PERSONAL, "Groceries").json()
+    connection = sqlite3.connect(db_path)
+    connection.execute("INSERT INTO vendor_rules(id, scope_id, match_key, category_id) VALUES ('bad', ?, 'c-idp', ?)", (PERSONAL, groceries["id"]))
+    connection.commit()
+    connection.close()
+    [rule] = rules(client, PERSONAL)
+    assert rule["prefix_only"] is True and rule["pending_matches"] == 0
+    assert all(row["category"]["id"] is None for row in records(client, PERSONAL, batch["id"]))
+    rows = by_description(client, PERSONAL, batch["id"])
+    review(client, PERSONAL, rows["C-IDP PURCHASE-6181 SYNTHETIC GROCER"]["id"], {"category_id": groceries["id"], "remember_category": True})
+    assert sorted(r["match_text"] for r in rules(client, PERSONAL)) == ["c-idp", "synthetic grocer"]
+    assert by_description(client, PERSONAL, batch["id"])["C-IDP PURCHASE-7300 SYNTHETIC GARAGE"]["category"]["id"] is None
 
 
 # --- merchant rules in review -----------------------------------------------------------------------------------

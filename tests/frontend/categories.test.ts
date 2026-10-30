@@ -57,6 +57,8 @@ test("a rule says what it matches and how many unposted rows it categorizes", ()
   assert.equal(ruleSummary({ ...rule, match_kind: "exact", match_text: "x #1", pending_matches: 1 }), "Exactly “x #1” → Restaurants & Coffee · 1 unposted row");
   assert.equal(ruleSummary({ ...rule, category_active: false, pending_matches: 0 }),
     "Any description from “tim hortons” → Restaurants & Coffee (category inactive: rule not applied)");
+  assert.equal(ruleSummary({ ...rule, match_text: "c-idp", prefix_only: true, pending_matches: 0 }),
+    "“c-idp” is only the bank's card-purchase code, not a merchant: this rule no longer matches anything. Stop it, then save the category again on a row of that merchant.");
   assert.equal(categoryLabel({ id: "c1", name: "Meals", source: "rule", rule_id: "v1", rule_match: "tim hortons" }), "Meals (vendor rule)");
 });
 

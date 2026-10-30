@@ -1281,8 +1281,8 @@ function App() {
             <div className="file-list-title">VENDOR RULES <span>{visibleRules.filter((rule) => rule.is_active).length}</span></div>
             <div className="account-list">
               {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
-                <div className="account-row" key={rule.id}>
-                  <span className="account-name"><strong>“{rule.match_text}”</strong><small>{ruleSummary(rule)}</small></span>
+                <div className={`account-row ${rule.prefix_only ? "rule-warning" : ""}`} key={rule.id}>
+                  <span className="account-name"><strong>{rule.prefix_only ? "⚠ " : ""}“{rule.match_text}”</strong><small>{ruleSummary(rule)}</small></span>
                   <select aria-label={`Category for rule ${rule.match_text}`} value={rule.category_id} onChange={(event) => void changeRuleCategory(rule, event.target.value)} disabled={categoryBusy}>
                     {!visibleCategories.some((item) => item.id === rule.category_id && item.is_active) && <option value={rule.category_id}>{rule.category_name} (inactive)</option>}
                     {visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}

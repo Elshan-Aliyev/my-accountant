@@ -256,3 +256,4 @@ a.nav-item { text-decoration: none; }
 .ledger-bulk-bar .selection-totals { color: #4e5d53; font-variant-numeric: tabular-nums; }
 .pagination-row select { padding: 4px 6px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 10px; background: white; }
 .register-table td:nth-child(4) { min-width: 240px; }
+.account-row.rule-warning { background: #fff7e0; border-color: #ecd28f; }

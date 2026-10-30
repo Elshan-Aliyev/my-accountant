@@ -31,7 +31,11 @@ STARTER_CATEGORIES = (
     "Travel & Accommodation", "Entertainment & Recreation", "Education", "Taxes & Government Fees", "Donations",
 )
 _PROVINCES = {"ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"}
-_CARD_PREFIXES = ("pos purchase ", "debit purchase ", "visa debit purchase ", "pos ")
+# A bank's transaction-type prefix ("C-IDP PURCHASE-6181", "POS PURCHASE", "VISA DEBIT PURCHASE - 5678", "OPOS 0042"),
+# with the terminal or card number that follows it. It says how the card was used, never who was paid.
+_BANK_PREFIX = re.compile(
+    r"^(?:(?:(?:c-)?idp|opos|pos)(?: purchase| [a-z]+(?=-(?:\s*\d|\s|$)))?|(?:interac|visa debit|debit) purchase)"
+    r"(?:\s*-\s*\d*|\s+\d+)?(?:\s+|$)")
 
 
 class CategoryError(ValueError):
@@ -54,11 +58,7 @@ def merchant_key(description: str | None) -> str:
     name-like (3+ letters) would remain, the exact key is returned unchanged.
     """
     exact = match_key(description)
-    text = exact
-    for prefix in _CARD_PREFIXES:
-        if text.startswith(prefix):
-            text = text[len(prefix):]
-            break
+    text = _BANK_PREFIX.sub("", exact, count=1)
     tokens: list[str] = []
     for token in text.split(" "):
         head, star, tail = token.partition("*")
@@ -75,6 +75,14 @@ def merchant_key(description: str | None) -> str:
         tokens.pop()
     key = " ".join(tokens)
     return key if sum(ch.isalpha() for ch in key) >= 3 else exact
+
+
+def is_prefix_only(key: str) -> bool:
+    """True when a rule key holds nothing but a bank's transaction-type prefix (e.g. "c-idp"): it names no merchant.
+
+    Such a rule (saved before bank prefixes were recognised) matches no real statement line any more."""
+    rest = _BANK_PREFIX.sub("", match_key(key), count=1)
+    return sum(ch.isalpha() for ch in rest) < 3 and rest != match_key(key)
 
 
 def rule_for(rules: dict[str, dict[str, Any]], description: str | None) -> dict[str, Any] | None:
@@ -227,7 +235,7 @@ def _rule_payload(row: sqlite3.Row, pending_matches: int = 0) -> dict[str, Any]:
     return {"id": row["id"], "scope_id": row["scope_id"], "match_text": key,
             "match_kind": "merchant" if merchant_key(key) == key else "exact", "category_id": row["category_id"],
             "category_name": row["name"], "category_active": bool(row["category_active"]), "is_active": bool(row["is_active"]),
-            "pending_matches": pending_matches, "updated_at": row["updated_at"]}
+            "pending_matches": pending_matches, "prefix_only": is_prefix_only(key), "updated_at": row["updated_at"]}
 
 
 def _pending_matches(connection: sqlite3.Connection, scope_id: str) -> dict[str, int]:

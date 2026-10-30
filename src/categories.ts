@@ -14,6 +14,8 @@ export type VendorRule = {
   is_active: boolean;
   /** Unposted, included rows that currently take their category from this rule. */
   pending_matches: number;
+  /** The key is only a bank's transaction-type code (e.g. "c-idp"), saved before those were recognised: it names no merchant. */
+  prefix_only?: boolean;
   updated_at: string;
 };
 /** A row's effective category: its own choice ("user"), a vendor rule ("rule"), the built-in merchant list ("builtin"), or none. */
@@ -59,6 +61,10 @@ export function exceptionText(category: CategoryRef): string | null {
 }
 
 export function ruleSummary(rule: VendorRule): string {
+  if (rule.prefix_only) {
+    return `“${rule.match_text}” is only the bank's card-purchase code, not a merchant: this rule no longer matches anything. `
+      + "Stop it, then save the category again on a row of that merchant.";
+  }
   const match = rule.match_kind === "merchant" ? `Any description from “${rule.match_text}”` : `Exactly “${rule.match_text}”`;
   if (!rule.category_active) return `${match} → ${rule.category_name} (category inactive: rule not applied)`;
   return `${match} → ${rule.category_name} · ${rule.pending_matches} unposted ${rule.pending_matches === 1 ? "row" : "rows"}`;
