@@ -7,7 +7,7 @@ import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./his
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, errorDetailMessage, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
 import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./settings";
 import { filterEntries, merchantListSummary, type MerchantEntry, type MerchantListState } from "./merchantList";
-import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, parserWarningText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
@@ -1373,7 +1373,7 @@ function App() {
                             <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
                             <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)} · {taxSummary(record.tax)}</small></span>
                             <span className="record-amount">{amount}</span>
-                            <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{record.needs_review ? record.review_reasons.map((reason) => reason.replace(/_/g, " ")).join(", ") : "No parser warnings"}</span>
+                            <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{parserWarningText(record)}</span>
                             <span className={`review-badge ${record.review.status === "excluded" ? "clear-review" : record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
                           </button>;
                         })}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, formatMinor, parseAmountInput, reviewFormFrom, summarizeValidation,
+  accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, formatMinor, parserWarningText, parseAmountInput, reviewFormFrom, summarizeValidation,
   type ReviewedRecord, type ValidationResult,
 } from "../../src/staging.ts";
 
@@ -87,4 +87,15 @@ test("where the account and currency came from is explained", () => {
   assert.match(currencySourceText({ effective: { ...record().effective, currency: "USD" }, currency_source: "default" }) ?? "", /USD.*default currency/);
   assert.equal(currencySourceText({ effective: { ...record().effective, currency: "EUR" }, currency_source: "file" }), null);
   assert.equal(currencySourceText({ effective: record().effective, currency_source: null }), null);
+});
+
+test("a parser warning that a fallback has since resolved says how it was resolved", () => {
+  const base = { review_reasons: ["missing_currency"], effective: { ...record().effective, currency: "CAD" } };
+  assert.equal(parserWarningText({ ...base, currency_source: "default" }), "no currency in file → CAD (default)");
+  assert.equal(parserWarningText({ ...base, currency_source: "account" }), "no currency in file → CAD (account)");
+  assert.equal(parserWarningText({ ...base, currency_source: "review" }), "no currency in file → CAD (chosen)");
+  assert.equal(parserWarningText({ ...base, currency_source: null, effective: record().effective }), "missing currency");
+  assert.equal(parserWarningText({ ...base, review_reasons: ["missing_currency", "ambiguous_date"], currency_source: "default" }),
+    "no currency in file → CAD (default), ambiguous date");
+  assert.equal(parserWarningText({ ...base, review_reasons: [], currency_source: "file" }), "No parser warnings");
 });

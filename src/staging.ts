@@ -157,6 +157,23 @@ export function rememberWanted(patch: Record<string, unknown>, remember: boolean
   return remember && typeof patch.category_id === "string" && patch.category_id !== "";
 }
 
+const RESOLVED_BY = { review: "chosen", account: "account", default: "default" } as const;
+
+/**
+ * The row's parser warnings as shown on its badge. The warnings record what the file said and never change; a
+ * missing currency that the user, the account or the default currency has since supplied says how it was resolved.
+ */
+export function parserWarningText(record: Pick<ReviewedRecord, "effective" | "currency_source"> & { review_reasons: string[] }): string {
+  if (!record.review_reasons.length) return "No parser warnings";
+  return record.review_reasons.map((reason) => {
+    const source = record.currency_source;
+    if (reason === "missing_currency" && record.effective.currency && source && source in RESOLVED_BY) {
+      return `no currency in file → ${record.effective.currency} (${RESOLVED_BY[source as keyof typeof RESOLVED_BY]})`;
+    }
+    return reason.replace(/_/g, " ");
+  }).join(", ");
+}
+
 export function summarizeValidation(result: ValidationResult): string {
   const { counts } = result;
   if (result.posting) return `Posted: ${postedCounts(result.posting)}.`;
