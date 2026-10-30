@@ -5,7 +5,7 @@ import uuid
 import pytest
 
 import accounting.imports as imports
-from pdf_builder import build_pdf, card_statement, chequing_statement
+from pdf_builder import activity_statement, build_pdf, card_statement, chequing_statement
 from test_staged_review import PERSONAL, api, records  # noqa: F401  (``api`` is a fixture)
 
 
@@ -176,3 +176,62 @@ def test_the_unread_page_row_explains_what_the_reconciliation_says_about_it():
     rows, _ = parse(card_statement(purchase_total="145.26"))
     unread = next(r for r in rows if not is_statement(r))
     assert any("do not match" in note and "may hold transactions" in note for note in imports.interpretation_notes(details(unread)))
+
+
+# --- account-activity layout ---------------------------------------------------------------------------------
+
+def test_activity_rows_signs_wrapped_descriptions_and_currency():
+    rows, pages = parse(activity_statement())
+    assert pages == 2 and len(rows) == 3  # summary, notes, footers and the wrapped line are not rows
+    assert [r["transaction_date"] for r in rows] == ["2025-11-03", "2025-11-05", "2025-11-28"]
+    assert [r["description"] for r in rows] == [
+        "Interac e-Transfer® received Synthetic Payer Inc., account ****1234 (received on 2025-11-03)", "SYNTHETIC GROCER", "SYNTHETIC COFFEE"]
+    assert [money(r) for r in rows] == [(None, 15000), (4550, None), (1000, None)]
+    assert {r["currency"] for r in rows} == {"CAD"}  # stated by the column headings
+    assert {r["account_identifier"] for r in rows} == {"12345678"}
+    assert all(r["review_reasons"] == [] for r in rows)
+    assert details(rows[1])["posted_date"] == "2025-11-06" and details(rows[1])["balance_after_minor"] == 110450
+
+
+def test_activity_balances_are_reconciled_and_explained():
+    rows, _ = parse(activity_statement())
+    statement = details(rows[0])["statement"]
+    assert statement["layout"] == "account_activity" and statement["period"] == ["2025-11-01", "2025-11-30"]
+    assert statement["reconciliation"] == {"rows_complete": True, "opening_to_closing": True, "running_balances": True}
+    notes = details(rows[0])["statement_notes"]
+    assert notes[0].startswith("Read from an account-activity statement table (page 1")
+    assert "Statement totals reconciled" in notes[1]
+    assert "in CAD, as the statement's column headings state" in notes[2]
+
+
+@pytest.mark.parametrize("kwargs,check", [
+    ({"closing": "$1,094.40"}, "opening_to_closing"),
+    ({"last_balance": "$1,094.40"}, "running_balances"),
+    ({"coffee": "$10.00", "last_balance": "$1,114.50", "closing": "$1,114.50"}, None),  # a sign change that still adds up
+])
+def test_activity_mismatches_flag_every_row(kwargs, check):
+    rows, _ = parse(activity_statement(**kwargs))
+    reconciliation = details(rows[0])["statement"]["reconciliation"]
+    if check is None:
+        assert all(reconciliation.values()) and money(rows[-1]) == (None, 1000)
+    else:
+        assert reconciliation[check] is False
+        assert all("statement_totals_unreconciled" in r["review_reasons"] for r in rows)
+
+
+def test_activity_date_outside_the_period_is_flagged():
+    rows, _ = parse(activity_statement(last_date="2025-12-02"))
+    assert "date_outside_statement_period" in rows[-1]["review_reasons"]
+
+
+@pytest.mark.parametrize("token,value", [("–$45.50", -4550), ("−12.00", -1200), ("$150.00", 15000), ("- 3.00", -300), ("–", None)])
+def test_amounts_with_typographic_minus_signs(token, value):
+    from accounting.pdf_statements import amount_minor
+    assert amount_minor(token) == value
+
+
+def test_activity_a_purchase_made_before_the_period_but_posted_in_it_is_not_flagged():
+    data = activity_statement().replace(b"(2025-11-05) Tj ET\nBT /F1 8 Tf 86.00 524.00 Td (2025-11-06)", b"(2025-10-31) Tj ET\nBT /F1 8 Tf 86.00 524.00 Td (2025-11-01)")
+    rows, _ = parse(data)
+    assert rows[1]["transaction_date"] == "2025-10-31" and details(rows[1])["posted_date"] == "2025-11-01"
+    assert "date_outside_statement_period" not in rows[1]["review_reasons"]

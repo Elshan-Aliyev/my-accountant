@@ -13,7 +13,7 @@ import { amountText, createTransferLoader, decisionRequest, gapText, legText, tr
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
-import { batchPanelPaths, createLatestGuard, historyCountText, historyStatus } from "./batchPanel";
+import { batchPanelPaths, createLatestGuard, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
@@ -991,6 +991,39 @@ function App() {
     }
   };
 
+  /** Read the shown, unposted import again with the current importer (its rows are replaced). */
+  const rereadImport = async () => {
+    if (!activeBatch || !(await ask(rereadConfirmText()))) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await request<{ batch: ImportBatch; files_reread: number; rows_before: number; rows_after: number }>(
+        backendConfig, rereadPath(activeBatch), { method: "POST" });
+      setActiveBatch(result.batch);
+      if (await loadBatchPanel(result.batch, 1, reviewFilter, backendConfig, true)) setPostingMessage(rereadResultText(result));
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The import could not be read again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Exclude every row of the shown import that is not a transaction, in one step. */
+  const excludeAllNonTransactions = async () => {
+    if (!activeBatch) return;
+    const batch = activeBatch;
+    setBusy(true);
+    try {
+      const result = await request<{ excluded: number }>(backendConfig, excludeNonTransactionsPath(batch), { method: "POST" });
+      if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(excludedResultText(result.excluded));
+    } catch (reason) {
+      setPostingMessage(`Nothing was excluded: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const changeScope = (nextScope: string) => {
     // Nothing from the previous scope stays on screen; the history loader reloads for the new scope.
     panelGuard.current.invalidate();
@@ -1451,6 +1484,9 @@ function App() {
                     {validation?.posting
                       ? <div className="staging-notice posted-notice"><span>✓</span> Posted to the ledger on {new Date(validation.posting.posted_at).toLocaleString()}: {validation.posting.posted_count} transactions{validation.posting.excluded_count ? `, ${validation.posting.excluded_count} excluded rows not posted` : ""}.</div>
                       : <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing in this import has been posted to accounting transactions yet.</div>}
+                    {validation && !validation.posting && (
+                      <div className="retry-row"><span>Rows read badly? The importer may read these files better now; reading them again replaces this import's rows.</span><button className="subtle-button" onClick={() => void rereadImport()} disabled={busy || reviewBusy || postingInFlight}>Read this import again</button></div>
+                    )}
                     {!!activeBatch.retryable_file_count && (
                       <div className="retry-row"><span>{activeBatch.retryable_file_count} failed file(s) can be retried.</span><button className="subtle-button" onClick={() => void retryFailedFiles()} disabled={busy}>Retry failed files</button></div>
                     )}
@@ -1471,6 +1507,7 @@ function App() {
                       <div className="readiness-bar">
                         <button className="subtle-button" onClick={() => void checkReadiness()} disabled={busy || reviewBusy || postingInFlight}>Check readiness</button>
                         {!validation?.posting && <button className="primary-button" onClick={() => void postBatch()} disabled={busy || reviewBusy || !canPost(validation, postingInFlight)}>{postingInFlight ? <><span className="spinner" /> Posting…</> : "Post to ledger"}</button>}
+                        {!validation?.posting && !!validation?.not_a_transaction_count && <button className="subtle-button" onClick={() => void excludeAllNonTransactions()} disabled={busy || reviewBusy || postingInFlight}>{excludeNonTransactionsLabel(validation.not_a_transaction_count)}</button>}
                         {validation && <span className={validation.posting ? "readiness-posted" : validation.ready ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
                       </div>
                       {postingMessage && <div className="notice account-notice">{postingMessage}</div>}

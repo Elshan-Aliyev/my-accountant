@@ -80,7 +80,7 @@ def test_assigning_an_account_makes_clean_rows_ready(api):
         assert response.json()["review"]["account_name"] == "Synthetic Chequing"
         assert response.json()["eligible"] is True and response.json()["findings"] == []
     after = validation(client, PERSONAL, batch["id"])
-    assert after == {"batch_id": batch["id"], "ready": True, "batch_findings": [], "rows": [], "rows_truncated": False, "posting": None,
+    assert after == {"batch_id": batch["id"], "ready": True, "batch_findings": [], "rows": [], "rows_truncated": False, "posting": None, "not_a_transaction_count": 0,
                      "counts": {"rows": 2, "excluded": 0, "posted": 0, "ready": 2, "needs_attention": 0}}
     assert validation(client, PERSONAL, batch["id"]) == after  # deterministic
     assert snapshot(db_path, ("transactions",))["transactions"] == []  # nothing posted

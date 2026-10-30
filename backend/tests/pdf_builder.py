@@ -142,3 +142,34 @@ def card_statement(purchase_total="145.25", interest="0.00", refund="-12.00", re
     ]
     tail = [(45, 700, "SYNTHETIC HOLDER"), (45, 688, "Account number: 5555 55XX XXXX 1234")]
     return build_pdf([cover, None, summary, details, continued, tail])
+
+
+def activity_statement(closing="$1,094.50", last_balance="$1,094.50", last_date="2025-11-28", coffee="–$10.00") -> bytes:
+    """Account-activity layout: DATE | POSTED DATE | DESCRIPTION | AMOUNT (CAD) | BALANCE (CAD); money out carries an
+    en dash ("–$45.50"); a description may wrap onto a dateless line below its row; notes follow the table."""
+    def header(y):
+        return [(25, y, "DATE"), (86, y, "POSTED DATE"), (147, y, "DESCRIPTION"), (325, y, "AMOUNT (CAD)"), (388, y, "BALANCE (CAD)")]
+
+    def row(y, day, posted, description, amount, balance):
+        return [(25, y, day), (86, y, posted), (147, y, description), (371, y, amount, "right"), (434, y, balance, "right")]
+
+    page1 = [
+        (353, 750, "Synthetic monthly statement"), (300, 738, "Nov 1 – Nov 30, 2025"),
+        (28, 700, "SYNTHETIC HOLDER"), (28, 688, "1 Synthetic Street"),
+        (28, 660, "Account number: 12345678"),
+        (28, 640, "Chequing account summary"), (250, 640, "Nov 1 BALANCE"), (340, 640, "Nov 30 BALANCE"),
+        (313, 628, "$1,000.00", "right"), (406, 628, closing, "right"),
+        (24, 600, "Activity"), *header(585),
+        *row(560, "2025-11-03", "2025-11-03", "Interac e-Transfer® received", "$150.00", "$1,150.00"),
+        (147, 549.5, "Synthetic Payer Inc., account ****1234 (received on 2025-11-03)"),
+        *row(524, "2025-11-05", "2025-11-06", "SYNTHETIC GROCER", "–$45.50", "$1,104.50"),
+        (24, 40, "Page 1 of 2 Synthetic Financial Inc., 123 - 45 Synthetic Ave, Toronto, ON, A1A 1A1"),
+    ]
+    page2 = [
+        *header(740),
+        *row(715, last_date, last_date, "SYNTHETIC COFFEE", coffee, last_balance),
+        (36, 600, "Date the transaction occurred."),
+        (36, 588, "Posted date is when we processed it, e.g. 2025-11-30 for 12.00 sent on 2025-11-29."),
+        (24, 40, "Page 2 of 2 Synthetic Financial Inc., 123 - 45 Synthetic Ave, Toronto, ON, A1A 1A1"),
+    ]
+    return build_pdf([page1, page2])

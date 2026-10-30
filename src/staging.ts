@@ -53,6 +53,8 @@ export type ValidationResult = {
   rows: { record_id: string; source_locator: string; findings: Finding[] }[];
   rows_truncated: boolean;
   posting: PostingResult | null;
+  /** Rows needing attention only because they are not transactions (one action excludes them all). */
+  not_a_transaction_count?: number;
 };
 /** Form values are strings; an empty string means "no correction: use the staged value". */
 export type ReviewForm = {

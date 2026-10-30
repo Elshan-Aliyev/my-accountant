@@ -26,9 +26,11 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
-_AMOUNT = re.compile(r"^(?P<open>\()?(?P<sign>[-+])?\s?\$?(?P<value>\d{1,3}(?:,\d{3})*|\d+)\.(?P<cents>\d{2})(?P<trail>-)?(?(open)\))$")
+_AMOUNT = re.compile(r"^(?P<open>\()?(?P<sign>[-+–−])?\s?\$?(?P<value>\d{1,3}(?:,\d{3})*|\d+)\.(?P<cents>\d{2})(?P<trail>-)?(?(open)\))$")
 _PAGE_NUMBER = re.compile(r"^(?:page\s+)?\d+\s*of\s*\d+$", re.I)
-LAYOUT_LABELS = {"deposit_account": "deposit-account statement table", "credit_card": "credit-card statement table"}
+LAYOUT_LABELS = {"deposit_account": "deposit-account statement table", "credit_card": "credit-card statement table",
+                 "account_activity": "account-activity statement table"}
+LAYOUT_ARTICLES = {"account_activity": "an"}
 
 
 @dataclass
@@ -62,7 +64,7 @@ def amount_minor(token: str) -> int | None:
     if not match:
         return None
     value = int(match.group("value").replace(",", "")) * 100 + int(match.group("cents"))
-    negative = match.group("sign") == "-" or bool(match.group("open")) or bool(match.group("trail"))
+    negative = match.group("sign") in ("-", "–", "−") or bool(match.group("open")) or bool(match.group("trail"))
     return -value if negative else value
 
 
@@ -401,10 +403,152 @@ def _parse_credit_card(pages: list[Page], full_text: str) -> dict[str, Any] | No
     return {"layout": "credit_card", "period": period, "records": records, "checks": checks}
 
 
+# --- account-activity layout ---------------------------------------------------------------------------------
+
+_SHORT_PERIOD = re.compile(r"([A-Z][a-z]{2})[a-z]*\.? (\d{1,2})\s*[-–]\s*([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}), (\d{4})")
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _activity_header(row: Row) -> dict[str, Any] | None:
+    """DATE | POSTED DATE | DESCRIPTION | AMOUNT (XXX) | BALANCE (XXX): the words, the amount columns' right edges
+    (including a trailing "(XXX)") and the currency the headings state."""
+    words = row.words
+    keys = [_norm(word.text) for word in words]
+    try:
+        date_at, posted_at, description_at = keys.index("date"), keys.index("posted"), keys.index("description")
+        amount_at, balance_at = keys.index("amount"), keys.index("balance")
+    except ValueError:
+        return None
+    if not date_at < posted_at < description_at < amount_at < balance_at:
+        return None
+    currencies = set()
+    edges = {}
+    for name, at in (("amount", amount_at), ("balance", balance_at)):
+        following = words[at + 1] if at + 1 < len(words) else None
+        code = re.fullmatch(r"\(([A-Z]{3})\)", following.text) if following else None
+        if code:
+            currencies.add(code.group(1))
+        edges[name] = following.right if code else words[at].right
+    return {"date": words[date_at], "posted": words[posted_at], "description": words[description_at], "edges": edges,
+            "currency": currencies.pop() if len(currencies) == 1 else None}
+
+
+def _short_period(full_text: str) -> tuple[date, date] | None:
+    """"Nov 1 – Nov 30, 2025": the start's year is the end's, or the year before when its month comes later."""
+    match = _SHORT_PERIOD.search(full_text)
+    if not match or match.group(1).lower() not in MONTHS or match.group(3).lower() not in MONTHS:
+        return None
+    start_month, end_month, year = MONTHS[match.group(1).lower()], MONTHS[match.group(3).lower()], int(match.group(5))
+    try:
+        start = date(year - (start_month > end_month), start_month, int(match.group(2)))
+        end = date(year, end_month, int(match.group(4)))
+    except ValueError:
+        return None
+    return (start, end) if start <= end else None
+
+
+def _parse_account_activity(pages: list[Page], full_text: str) -> dict[str, Any] | None:
+    period = _short_period(full_text)
+    if period is None or not any(_activity_header(row) for page in pages for row in page.rows):
+        return None
+    account_match = re.search(r"account number:\s*(\d[\d\- ]*\d)", full_text, re.I)
+    account = account_match.group(1).strip() if account_match else None
+    opening = closing = None
+    for page in pages:  # the summary: a row with two BALANCE labels, then a row with the two amounts
+        for upper, lower in zip(page.rows, page.rows[1:]):
+            if sum(_norm(w.text) == "balance" for w in upper.words) == 2 and not _activity_header(upper):
+                values = [amount_minor(w.text) for w in lower.words if amount_minor(w.text) is not None]
+                if len(values) == 2 and opening is None:
+                    opening, closing = values
+    records: list[dict[str, Any]] = []
+    currency = None
+    complete = True
+    for page in pages:
+        header = None
+        for row in page.rows:
+            if header is None:
+                header = _activity_header(row)
+                if header:
+                    currency = currency or header["currency"]
+                    left_edge, right_edge = header["date"].left - 5, max(header["edges"].values()) + 10
+                    description_left = header["description"].left - 3
+                continue
+            if _activity_header(row):
+                continue
+            words = [w for w in row.words if w.left >= left_edge and w.right <= right_edge]
+            if not words:
+                continue
+            if _norm(words[0].text) == "page":
+                break  # the page footer ends this page's table
+            dates = [w for w in words if w.right < description_left and _ISO_DATE.fullmatch(w.text)]
+            amounts = {}
+            for word in words:
+                value = amount_minor(word.text)
+                if value is not None and word.left >= description_left + 40:
+                    amounts.setdefault(min(header["edges"], key=lambda name: abs(header["edges"][name] - word.right)), value)
+            description = " ".join(w.text for w in words if w.left >= description_left and w not in dates
+                                   and not (amount_minor(w.text) is not None and w.left >= description_left + 40))
+            if not dates:
+                # A dateless line in the description column wraps the row above; anything else (notes) is not a row.
+                if records and description and not amounts and words[0].left >= description_left \
+                        and records[-1]["source_locator"].startswith(f"page:{row.page}:"):
+                    records[-1]["description"] = " ".join(f"{records[-1]['description'] or ''} {description}".split())
+                    records[-1]["extracted_text"] += f" / {' '.join(w.text for w in words)}"
+                continue
+            reasons: set[str] = set()
+            try:
+                txn_date: date | None = date.fromisoformat(dates[0].text)
+            except ValueError:
+                txn_date = None
+                reasons.add("unrecognized_date")
+            # The statement covers what was posted in its period; a purchase made just before it is posted inside it.
+            try:
+                checked = date.fromisoformat(dates[1].text) if len(dates) > 1 else txn_date
+            except ValueError:
+                checked = txn_date
+            if checked and not period[0] <= checked <= period[1]:
+                reasons.add("date_outside_statement_period")
+            amount = amounts.get("amount")
+            debit = credit = None
+            if amount is None:
+                reasons.add("missing_amount")
+                complete = False
+            elif amount == 0:
+                reasons.add("zero_amount")
+            elif amount < 0:
+                debit = -amount
+            else:
+                credit = amount
+            if "balance" not in amounts:
+                complete = False
+            if currency is None:
+                reasons.add("missing_currency")
+            record = _record(" ".join(w.text for w in words), row.page, row.line, txn_date, description, account, debit, credit,
+                             reasons, {"balance_after_minor": amounts.get("balance"),
+                                       "posted_date": dates[1].text if len(dates) > 1 else None})
+            record["currency"] = currency
+            records.append(record)
+    running = opening
+    balances_ok = opening is not None
+    for record in records:
+        if running is None:
+            break
+        running += (record["credit_minor"] or 0) - (record["debit_minor"] or 0)
+        if record["extra"]["balance_after_minor"] != running:
+            balances_ok = False
+    signed = sum((r["credit_minor"] or 0) - (r["debit_minor"] or 0) for r in records)
+    checks = {
+        "rows_complete": complete,
+        "opening_to_closing": None not in (opening, closing) and opening + signed == closing,
+        "running_balances": balances_ok,
+    }
+    return {"layout": "account_activity", "period": period, "records": records, "checks": checks, "currency": currency}
+
+
 def parse_statement(pages: list[Page]) -> dict[str, Any] | None:
     """Recognize one of the supported layouts and return its rows and reconciliation, or None."""
     full_text = "\n".join(page.text for page in pages)
-    for parser in (_parse_deposit_account, _parse_credit_card):
+    for parser in (_parse_deposit_account, _parse_credit_card, _parse_account_activity):
         result = parser(pages, full_text)
         if result is not None and result["records"]:
             return result
@@ -423,12 +567,16 @@ def finalize(result: dict[str, Any], unread_pages: list[int]) -> list[dict[str, 
             reasons.add("statement_totals_unreconciled")
         extra = record.pop("extra")
         page, line = record["source_locator"].split(":")[1], record["source_locator"].split(":")[3]
-        notes = [f"Read from a {LAYOUT_LABELS[result['layout']]} (page {page}, line {line}); the year comes from the statement "
-                 f"period {start.isoformat()} to {end.isoformat()}."]
+        article = LAYOUT_ARTICLES.get(result["layout"], "a")
+        notes = [f"Read from {article} {LAYOUT_LABELS[result['layout']]} (page {page}, line {line}); "
+                 + (f"dates are checked against the statement period {start.isoformat()} to {end.isoformat()}."
+                    if result["layout"] == "account_activity"
+                    else f"the year comes from the statement period {start.isoformat()} to {end.isoformat()}.")]
         notes.append("Statement totals reconciled: the extracted rows match the statement's printed totals and balances."
                      if reconciled else f"Statement totals do not match the extracted rows ({', '.join(failed)}); compare this "
                      "statement with the extracted rows before posting.")
-        notes.append("The statement does not state a currency (amounts are shown only with \"$\"), so confirm it.")
+        notes.append(f"Amounts are in {result['currency']}, as the statement's column headings state." if result.get("currency")
+                     else "The statement does not state a currency (amounts are shown only with \"$\"), so confirm it.")
         notes.extend(f"Page {p} has no text layer and OCR is not available, so page {p} was not read." for p in unread_pages)
         record["record_json"] = json.dumps({**extra, "statement": {
             "layout": result["layout"], "period": [start.isoformat(), end.isoformat()],

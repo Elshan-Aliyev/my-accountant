@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { batchPanelPaths, createLatestGuard, historyCountText, historyStatus } from "../../src/batchPanel.ts";
+import { batchPanelPaths, createLatestGuard, excludeNonTransactionsLabel, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadResultText, rereadPath, excludeNonTransactionsPath } from "../../src/batchPanel.ts";
 
 test("only the newest batch-panel load may update the screen", () => {
   const guard = createLatestGuard();
@@ -35,4 +35,22 @@ test("history cards say when every file was already imported, and how many rows 
   assert.equal(historyCountText(base), "3 files · 160 rows");
   assert.equal(historyCountText({ ...base, file_count: 1, record_count: 1 }), "1 file · 1 row");
   assert.equal(historyCountText({ ...base, record_count: undefined }), "3 files");
+});
+
+test("excluding every non-transaction row is one action, labelled with its count", () => {
+  assert.equal(excludeNonTransactionsLabel(1), "Exclude the 1 row that is not a transaction");
+  assert.equal(excludeNonTransactionsLabel(6), "Exclude all 6 rows that are not transactions");
+  assert.equal(excludeNonTransactionsPath({ scope_id: "a b", id: "x" }), "/scopes/a%20b/imports/x/exclude-non-transactions");
+  assert.equal(excludedResultText(6), "Excluded 6 rows that are not transactions.");
+  assert.equal(excludedResultText(0), "No rows needed excluding.");
+});
+
+test("reading an import again says what is replaced, and what came out", () => {
+  assert.equal(rereadPath({ scope_id: "s", id: "b" }), "/scopes/s/imports/b/reread");
+  assert.equal(rereadConfirmText(),
+    "Read this import's files again with the current importer? Its rows are replaced by a fresh read, so changes you made to them "
+    + "(accounts, categories, exclusions, corrections) are cleared. Nothing has been posted from this import.");
+  assert.equal(rereadResultText({ files_reread: 12, rows_before: 737, rows_after: 745 }),
+    "Read 12 files again: 745 rows (before: 737).");
+  assert.equal(rereadResultText({ files_reread: 0, rows_before: 0, rows_after: 0 }), "There were no files to read again in this import.");
 });

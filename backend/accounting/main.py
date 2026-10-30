@@ -48,7 +48,7 @@ from accounting.ledger_categories import rule_matches, save_transaction_categori
 from accounting.reports import ReportError, category_summary, period_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
-from accounting.staging import ReviewError, apply_review, decorate_records, validate_batch
+from accounting.staging import ReviewError, apply_review, decorate_records, exclude_non_transactions, validate_batch
 from accounting.imports import (
     NOT_FOUND,
     STALE_PREVIEW,
@@ -60,6 +60,7 @@ from accounting.imports import (
     list_overlap_candidates,
     preview_folder,
     process_scoped_batch,
+    reread_scoped_batch,
     recover_interrupted_batches,
     scan_folder,
     scoped_batch_detail,
@@ -518,6 +519,28 @@ def process_import(scope_id: str, batch_id: str) -> dict:
             return process_scoped_batch(connection, scope_id, batch_id, evidence_directory(database_path()))
     except ImportErrorDetail as exc:
         raise _http_error(exc, 409) from exc
+
+
+@app.post("/scopes/{scope_id}/imports/{batch_id}/reread")
+def reread_import(scope_id: str, batch_id: str) -> dict:
+    """Read an unposted import's files again with the current importer, replacing its staged rows."""
+    try:
+        with _connection() as connection:
+            return reread_scoped_batch(connection, scope_id, batch_id, evidence_directory(database_path()))
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 409) from exc
+
+
+@app.post("/scopes/{scope_id}/imports/{batch_id}/exclude-non-transactions")
+def exclude_import_non_transactions(scope_id: str, batch_id: str) -> dict:
+    """Exclude every pending row of the import that is not a transaction; real transactions are never touched."""
+    try:
+        with _connection() as connection:
+            return exclude_non_transactions(connection, scope_id, batch_id)
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def register_query(

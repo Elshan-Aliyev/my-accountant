@@ -36,3 +36,32 @@ export function historyCountText(batch: HistorySummary): string {
   const files = `${batch.file_count} ${batch.file_count === 1 ? "file" : "files"}`;
   return batch.record_count === undefined ? files : `${files} · ${batch.record_count} ${batch.record_count === 1 ? "row" : "rows"}`;
 }
+
+type BatchRef = { scope_id: string; id: string };
+
+export function excludeNonTransactionsPath(batch: BatchRef): string {
+  return `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/exclude-non-transactions`;
+}
+
+export function rereadPath(batch: BatchRef): string {
+  return `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/reread`;
+}
+
+export function excludeNonTransactionsLabel(count: number): string {
+  return count === 1 ? "Exclude the 1 row that is not a transaction" : `Exclude all ${count} rows that are not transactions`;
+}
+
+export function excludedResultText(count: number): string {
+  if (!count) return "No rows needed excluding.";
+  return `Excluded ${count} ${count === 1 ? "row that is not a transaction" : "rows that are not transactions"}.`;
+}
+
+export function rereadConfirmText(): string {
+  return "Read this import's files again with the current importer? Its rows are replaced by a fresh read, so changes you made to them "
+    + "(accounts, categories, exclusions, corrections) are cleared. Nothing has been posted from this import.";
+}
+
+export function rereadResultText(result: { files_reread: number; rows_before: number; rows_after: number }): string {
+  if (!result.files_reread) return "There were no files to read again in this import.";
+  return `Read ${result.files_reread} ${result.files_reread === 1 ? "file" : "files"} again: ${result.rows_after} rows (before: ${result.rows_before}).`;
+}

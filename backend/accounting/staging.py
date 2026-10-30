@@ -418,6 +418,7 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
     overlapped = _effective_overlaps(connection, scope_id, rows)
     counts = {"rows": len(rows), "excluded": 0, "posted": 0, "ready": 0, "needs_attention": 0}
     attention: list[dict[str, Any]] = []
+    not_transactions = 0
     for row in rows:
         if row["review_status"] in ("excluded", "posted"):
             counts[row["review_status"]] += 1
@@ -425,6 +426,7 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
         findings = _findings(row, row["document_id"] in evidence, row["id"] in overlapped)
         if findings:
             counts["needs_attention"] += 1
+            not_transactions += findings[0]["code"] == "not_a_transaction"
             if len(attention) < ROW_LIMIT:
                 attention.append({"record_id": row["id"], "source_locator": row["source_locator"], "findings": findings})
         else:
@@ -449,6 +451,8 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
         "rows": attention,
         "rows_truncated": counts["needs_attention"] > len(attention),
         "posting": posting,
+        # Rows needing attention only because they are not transactions: one action excludes them all.
+        "not_a_transaction_count": not_transactions,
     }
 
 
@@ -478,6 +482,36 @@ def review_record(connection: sqlite3.Connection, scope_id: str, record_id: str)
     row = _row(connection, scope_id, record_id)
     return _decorate(row, row["document_id"] in _evidence_recorded(connection, {row["document_id"]}),
                      row["id"] in _effective_overlaps(connection, scope_id, [row]), category_context(connection, scope_id))
+
+
+def exclude_non_transactions(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> dict[str, Any]:
+    """Exclude every pending row of the import that is not a transaction (an unread page, a file without
+    transaction rows, unrecognised columns). Real transactions are never touched. Each row is audited like a
+    one-row exclusion."""
+    _require_batch(connection, scope_id, batch_id)
+    rows = connection.execute(_ROWS + "WHERE b.scope_id = ? AND b.id = ?", (scope_id, batch_id)).fetchall()
+    if rows and rows[0]["batch_status"] == "processing":
+        raise ReviewError(PROCESSING)
+    if posting_summary(connection, scope_id, batch_id):
+        raise ReviewError(BATCH_POSTED)
+    targets = [row for row in rows if row["review_status"] == "pending"
+               and set(json.loads(row["review_reasons_json"] or "[]")) & NOT_TRANSACTION_REASONS]
+    try:
+        for row in targets:
+            connection.execute(
+                "INSERT INTO import_record_reviews(record_id, scope_id, status) VALUES (?, ?, 'excluded') "
+                "ON CONFLICT(record_id) DO UPDATE SET status = 'excluded', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                (row["id"], scope_id))
+            _audit(connection, "staged_row_reviewed", "import_record", row["id"],
+                   {"scope_id": scope_id, "batch_id": batch_id, "changed_fields": ["excluded"], "account_id": row["o_account_id"],
+                    "category_id": row["category_id"], "tax_category_id": row["tax_category_id"], "status": "excluded",
+                    "overlap_confirmed": bool(row["overlap_confirmed"]), "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),
+                    "bulk": "not_a_transaction"})
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    return {"batch_id": batch_id, "excluded": len(targets)}
 
 
 def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, changes: dict[str, Any]) -> dict[str, Any]:
