@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  NO_FILTER, categoryChangeBody, categoryChangeConfirmText, categoryChangePath, categoryChangeResultText, createRegisterLoader,
-  matchingIdsPath, pageSelection, registerPath, registerStatus, selectionText, toggleIds,
-  type RegisterPage, type RegisterView,
+  NO_FILTER, categoryChangePath, createRegisterLoader, matchingIdsPath, pageSelection, registerPath, registerStatus,
+  saveBody, saveConfirmText, saveResultText, selectionText, shownCategory, stageCategory, toggleIds, unsavedText,
+  type RegisterItem, type RegisterPage, type RegisterView,
 } from "../../src/register.ts";
 
 test("filters are added to the register path only when set, and encoded", () => {
@@ -43,24 +43,41 @@ test("the selection line counts the selected rows against the matches", () => {
   assert.equal(selectionText(28, 28), "All 28 matching transactions selected");
 });
 
-test("the change body sends null for uncategorized and never remembers it", () => {
-  assert.deepEqual(categoryChangeBody(["a", "b"], "c1", true), { transaction_ids: ["a", "b"], category_id: "c1", remember: true });
-  assert.deepEqual(categoryChangeBody(["a"], "", true), { transaction_ids: ["a"], category_id: null, remember: false });
+const original = new Map([["a", ""], ["b", "groceries"], ["c", "fuel"]]);
+
+test("staging a category records only real changes, and going back to the original removes it", () => {
+  let pending = stageCategory(new Map(), ["a", "b"], "groceries", original);
+  assert.deepEqual([...pending], [["a", "groceries"]]);
+  pending = stageCategory(pending, ["c"], "", original);
+  assert.deepEqual([...pending], [["a", "groceries"], ["c", ""]]);
+  pending = stageCategory(pending, ["a"], "", original);
+  assert.deepEqual([...pending], [["c", ""]]);
+  assert.deepEqual([...stageCategory(new Map(), ["unknown"], "fuel", original)], [["unknown", "fuel"]]);
 });
 
-test("the confirmation names the count and the category, and what stays as posted", () => {
-  assert.equal(categoryChangeConfirmText(28, "Groceries", false),
-    "Set the category of 28 posted transactions to “Groceries”? Amounts, dates and tax stay as posted.");
-  assert.equal(categoryChangeConfirmText(1, null, false),
-    "Make 1 posted transaction uncategorized? Amounts, dates and tax stay as posted.");
-  assert.match(categoryChangeConfirmText(2, "Groceries", true), /Future imports from the same merchants will also get “Groceries”\.$/);
+test("a row shows its unsaved category until it is saved", () => {
+  const item = { id: "b", category_id: "groceries" } as RegisterItem;
+  assert.equal(shownCategory(new Map(), item), "groceries");
+  assert.equal(shownCategory(new Map([["b", ""]]), item), "");
+  assert.equal(shownCategory(new Map(), { ...item, category_id: null }), "");
 });
 
-test("the result says what changed, what already had it, and rules saved", () => {
-  assert.equal(categoryChangeResultText({ changed: 26, unchanged: 2, rules_saved: 1 }, "Groceries"),
-    "“Groceries” set on 26 transactions (2 already had it). Saved 1 rule for future imports.");
-  assert.equal(categoryChangeResultText({ changed: 1, unchanged: 0, rules_saved: 0 }, null), "1 transaction is now uncategorized.");
-  assert.equal(categoryChangeResultText({ changed: 0, unchanged: 3, rules_saved: 0 }, "Fuel"), "Nothing changed: all 3 already had “Fuel”.");
+test("the save body lists each change, with null for uncategorized", () => {
+  assert.deepEqual(saveBody(new Map([["a", "groceries"], ["c", ""]]), true), {
+    changes: [{ transaction_id: "a", category_id: "groceries" }, { transaction_id: "c", category_id: null }], remember: true,
+  });
+});
+
+test("the unsaved, confirmation and result texts", () => {
+  assert.equal(unsavedText(0), "");
+  assert.equal(unsavedText(1), "1 unsaved change");
+  assert.equal(unsavedText(12), "12 unsaved changes");
+  assert.equal(saveConfirmText(12, false), "Save the category changes to 12 posted transactions? Amounts, dates and tax stay as posted.");
+  assert.equal(saveConfirmText(1, true),
+    "Save the category change to 1 posted transaction? Amounts, dates and tax stay as posted. Future imports from the same merchants will also get these categories.");
+  assert.equal(saveResultText({ changed: 12, unchanged: 0, rules_saved: 0 }), "Saved: 12 transactions changed.");
+  assert.equal(saveResultText({ changed: 1, unchanged: 2, rules_saved: 3 }),
+    "Saved: 1 transaction changed (2 already had their category). Saved 3 rules for future imports.");
 });
 
 test("a new filter reloads page 1 with that filter, and switching scope clears it", async () => {

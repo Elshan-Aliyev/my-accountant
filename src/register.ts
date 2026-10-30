@@ -111,25 +111,42 @@ export function selectionText(selectedCount: number, matchCount: number): string
   return `${transactions(selectedCount)} selected`;
 }
 
-/** ``categoryId`` "" means uncategorized; a rule is never saved for that. */
-export function categoryChangeBody(ids: string[], categoryId: string, remember: boolean) {
-  return { transaction_ids: ids, category_id: categoryId || null, remember: Boolean(categoryId) && remember };
+/** Unsaved category changes: transaction ID -> category ID ("" = uncategorized). Nothing is written until Save. */
+export type PendingCategories = ReadonlyMap<string, string>;
+
+/** Stage ``category`` for ``ids``. A change back to a row's saved category (from ``saved``) is dropped; a row whose
+ * saved category is not known here is staged anyway (the save reports it as unchanged). */
+export function stageCategory(pending: PendingCategories, ids: string[], category: string, saved: ReadonlyMap<string, string>): Map<string, string> {
+  const next = new Map(pending);
+  for (const id of ids) {
+    if (saved.get(id) === category) next.delete(id);
+    else next.set(id, category);
+  }
+  return next;
 }
 
-export function categoryChangeConfirmText(count: number, categoryName: string | null, remember: boolean): string {
-  const kept = "Amounts, dates and tax stay as posted.";
-  if (categoryName === null) return `Make ${postedTransactions(count)} uncategorized? ${kept}`;
-  const future = remember ? ` Future imports from the same merchants will also get “${categoryName}”.` : "";
-  return `Set the category of ${postedTransactions(count)} to “${categoryName}”? ${kept}${future}`;
+/** The category a row shows: its unsaved choice, else its saved one ("" = uncategorized). */
+export function shownCategory(pending: PendingCategories, item: Pick<RegisterItem, "id" | "category_id">): string {
+  return pending.get(item.id) ?? item.category_id ?? "";
 }
 
-export function categoryChangeResultText(result: CategoryChangeResult, categoryName: string | null): string {
-  const target = categoryName === null ? "uncategorized" : `“${categoryName}”`;
-  if (!result.changed) return `Nothing changed: all ${result.unchanged} already had ${target}.`;
-  const already = result.unchanged ? ` (${result.unchanged} already had it)` : "";
-  if (categoryName === null) return `${transactions(result.changed)} ${result.changed === 1 ? "is" : "are"} now uncategorized${already}.`;
+export function saveBody(pending: PendingCategories, remember: boolean) {
+  return { changes: [...pending].map(([id, category]) => ({ transaction_id: id, category_id: category || null })), remember };
+}
+
+export function unsavedText(count: number): string {
+  return count ? `${count} unsaved change${count === 1 ? "" : "s"}` : "";
+}
+
+export function saveConfirmText(count: number, remember: boolean): string {
+  const future = remember ? " Future imports from the same merchants will also get these categories." : "";
+  return `Save the category change${count === 1 ? "" : "s"} to ${postedTransactions(count)}? Amounts, dates and tax stay as posted.${future}`;
+}
+
+export function saveResultText(result: CategoryChangeResult): string {
+  const already = result.unchanged ? ` (${result.unchanged} already had their category)` : "";
   const rules = result.rules_saved ? ` Saved ${result.rules_saved} rule${result.rules_saved === 1 ? "" : "s"} for future imports.` : "";
-  return `${target} set on ${transactions(result.changed)}${already}.${rules}`;
+  return `Saved: ${transactions(result.changed)} changed${already}.${rules}`;
 }
 
 export type RegisterLoader = {

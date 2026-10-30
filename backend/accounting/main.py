@@ -44,7 +44,7 @@ from accounting.tax import (
 )
 from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, list_transactions, matching_ids
-from accounting.ledger_categories import set_transaction_category
+from accounting.ledger_categories import save_transaction_categories
 from accounting.reports import ReportError, category_summary, period_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
@@ -180,10 +180,15 @@ class AccountCreate(BaseModel):
     _number = field_validator("account_number")(_valid_account_number)
 
 
-class TransactionCategoryUpdate(BaseModel):
+class TransactionCategoryChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    transaction_ids: list[str] = Field(min_length=1, max_length=MAX_MATCHING_IDS)
+    transaction_id: str = Field(min_length=1, max_length=100)
     category_id: str | None = Field(max_length=100)
+
+
+class TransactionCategorySave(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    changes: list[TransactionCategoryChange] = Field(min_length=1, max_length=MAX_MATCHING_IDS)
     remember: StrictBool = False
 
 
@@ -542,11 +547,12 @@ def get_matching_ids(scope_id: str, search: str | None = Query(default=None, max
 
 
 @app.post("/scopes/{scope_id}/transactions/category")
-def change_transaction_category(scope_id: str, request: TransactionCategoryUpdate) -> dict:
-    """Set (or clear) the expense category of posted transactions; nothing else about them changes."""
+def save_transaction_category_changes(scope_id: str, request: TransactionCategorySave) -> dict:
+    """Save category changes to posted transactions, all or none; nothing else about them changes."""
     try:
         with _connection() as connection:
-            return set_transaction_category(connection, scope_id, request.transaction_ids, request.category_id, request.remember)
+            changes = [(change.transaction_id, change.category_id) for change in request.changes]
+            return save_transaction_categories(connection, scope_id, changes, request.remember)
     except CategoryError as exc:
         raise _category_error(exc) from exc
 

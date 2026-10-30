@@ -21,9 +21,13 @@ def ids_of(client, scope, **params):
     return client.get(f"/scopes/{scope}/transactions/ids", params=params)
 
 
-def set_category(client, scope, transaction_ids, category_id, remember=False):
+def save(client, scope, changes, remember=False):
     return client.post(f"/scopes/{scope}/transactions/category",
-                       json={"transaction_ids": transaction_ids, "category_id": category_id, "remember": remember})
+                       json={"changes": [{"transaction_id": tx, "category_id": cat} for tx, cat in changes], "remember": remember})
+
+
+def set_category(client, scope, transaction_ids, category_id, remember=False):
+    return save(client, scope, [(tx, category_id) for tx in dict.fromkeys(transaction_ids)], remember)
 
 
 def categories_in_ledger(db_path):
@@ -72,7 +76,7 @@ def test_ids_lists_every_match_across_pages(api):
     client, db_path, _ = api
     ids = seed(db_path, PERSONAL, [(f"2026-02-{day:02d}", f"Khorak {day}", 100, None) for day in range(1, 29)] + ROWS[2:3])
     body = ids_of(client, PERSONAL, search="KHORAK").json()
-    assert body["total"] == 28 and sorted(body["ids"]) == sorted(ids[:28])
+    assert body["total"] == 28 and sorted(body["ids"]) == sorted(ids[:28]) and body["categories"] == [None] * 28
     assert register(client, PERSONAL, search="khorak", page_size=5).json()["total"] == 28
 
 
@@ -91,8 +95,37 @@ def test_setting_a_category_on_many_changes_only_that_column(api):
         changed = {i for i, (a, b) in enumerate(zip(old, new)) if a != b}
         assert changed <= {category_column, updated_column}
     assert categories_in_ledger(db_path) == {ROWS[0][1]: groceries["id"], ROWS[1][1]: groceries["id"], ROWS[2][1]: None, ROWS[3][1]: None}
-    again = set_category(client, PERSONAL, [ids[0], ids[0], ids[2]], groceries["id"]).json()
+    again = set_category(client, PERSONAL, [ids[0], ids[2]], groceries["id"]).json()
     assert again == {"changed": 1, "unchanged": 1, "rules_saved": 0}
+
+
+def test_one_save_can_hold_different_categories(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    coffee = category(client, PERSONAL, "Restaurants & Coffee").json()
+    result = save(client, PERSONAL, [(ids[0], groceries["id"]), (ids[2], coffee["id"]), (ids[3], None)]).json()
+    assert result == {"changed": 2, "unchanged": 1, "rules_saved": 0}
+    assert categories_in_ledger(db_path) == {ROWS[0][1]: groceries["id"], ROWS[1][1]: None, ROWS[2][1]: coffee["id"], ROWS[3][1]: None}
+
+
+def test_the_same_transaction_twice_in_one_save_is_refused(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    before = ledger(db_path)
+    response = save(client, PERSONAL, [(ids[0], groceries["id"]), (ids[0], None)])
+    assert response.status_code == 422 and ledger(db_path) == before
+
+
+def test_remember_skips_a_merchant_given_different_categories(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    coffee = category(client, PERSONAL, "Restaurants & Coffee").json()
+    result = save(client, PERSONAL, [(ids[0], groceries["id"]), (ids[1], coffee["id"]), (ids[2], coffee["id"])], remember=True).json()
+    assert result == {"changed": 3, "unchanged": 0, "rules_saved": 1}
+    assert [(r["match_text"], r["category_id"]) for r in rules(client, PERSONAL)] == [("synthetic coffee house", coffee["id"])]
 
 
 def test_each_change_is_audited_with_ids_only(api):
@@ -130,10 +163,13 @@ def test_remember_saves_one_rule_per_merchant(api):
     assert [(r["match_text"], r["category_id"]) for r in rules(client, PERSONAL)] == [("khorak market", groceries["id"])]
 
 
-def test_remember_needs_a_category(api):
+def test_remember_never_saves_a_rule_for_uncategorized(api):
     client, db_path, _ = api
     ids = seed(db_path, PERSONAL, ROWS)
-    assert set_category(client, PERSONAL, ids[:1], None, remember=True).status_code == 422
+    groceries = category(client, PERSONAL, "Groceries").json()
+    set_category(client, PERSONAL, ids[:1], groceries["id"])
+    assert set_category(client, PERSONAL, ids[:1], None, remember=True).json() == {"changed": 1, "unchanged": 0, "rules_saved": 0}
+    assert rules(client, PERSONAL) == []
 
 
 def test_inactive_or_foreign_categories_are_refused_and_nothing_changes(api):
@@ -160,10 +196,11 @@ def test_a_transaction_of_another_scope_fails_the_whole_request(api):
 
 
 @pytest.mark.parametrize("body", [
-    {"transaction_ids": [], "category_id": None},
-    {"transaction_ids": ["x"] * 10001, "category_id": None},
-    {"transaction_ids": ["x"], "category_id": None, "extra": 1},
-    {"transaction_ids": ["x"]},
+    {"changes": []},
+    {"changes": [{"transaction_id": f"x{i}", "category_id": None} for i in range(10001)]},
+    {"changes": [{"transaction_id": "x", "category_id": None}], "extra": 1},
+    {"changes": [{"transaction_id": "x"}]},
+    {"transaction_ids": ["x"], "category_id": None},
 ])
 def test_invalid_requests_are_rejected(api, body):
     client, _, _ = api

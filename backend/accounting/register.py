@@ -83,12 +83,14 @@ def list_transactions(connection: sqlite3.Connection, scope_id: str, page: int =
 
 
 def matching_ids(connection: sqlite3.Connection, scope_id: str, search: str | None = None, category: str | None = None) -> dict[str, Any]:
-    """Every matching transaction ID in register order (at most ``MAX_MATCHING_IDS``), with the full match count."""
+    """Every matching transaction ID in register order (at most ``MAX_MATCHING_IDS``) with its current category ID
+    (``categories``, same order), and the full match count."""
     _require_scope(connection, scope_id)
     where, params = _filters(connection, search, category)
-    ids = [row[0] for row in connection.execute(
-        f"SELECT id FROM transactions WHERE scope_id = ?{where} ORDER BY transaction_date DESC, rowid DESC LIMIT ?",
-        (scope_id, *params, MAX_MATCHING_IDS + 1))]
-    total = len(ids) if len(ids) <= MAX_MATCHING_IDS else connection.execute(
+    rows = connection.execute(
+        f"SELECT id, category_id FROM transactions WHERE scope_id = ?{where} ORDER BY transaction_date DESC, rowid DESC LIMIT ?",
+        (scope_id, *params, MAX_MATCHING_IDS + 1)).fetchall()
+    total = len(rows) if len(rows) <= MAX_MATCHING_IDS else connection.execute(
         f"SELECT COUNT(*) FROM transactions WHERE scope_id = ?{where}", (scope_id, *params)).fetchone()[0]
-    return {"scope_id": scope_id, "total": total, "ids": ids[:MAX_MATCHING_IDS]}
+    rows = rows[:MAX_MATCHING_IDS]
+    return {"scope_id": scope_id, "total": total, "ids": [row[0] for row in rows], "categories": [row[1] for row in rows]}

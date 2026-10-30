@@ -9,9 +9,16 @@ Posted transactions could not be recategorized before this change. The Transacti
 - **Search descriptions:** filters as you type, ignoring case. The text is matched as plain text (`%` and `_` are not wildcards).
 - **Show category:** All, Uncategorized only, or one category (inactive ones are marked).
 - **Select:** tick rows (the selection is kept across pages), tick the header box for the whole page, or use **Select all N matching** for every match on every page. A new search or filter clears the selection.
-- **Set category:** applies one category (or Uncategorized) to every selected transaction after one confirmation.
-  - **Also use for future imports from these merchants** saves one vendor rule per merchant key (see `docs/CATEGORY_RULES.md`) of the changed transactions.
-- **Expense Category cell:** each row's category is a dropdown. Changing it updates that one transaction at once, like editing a cell, with no question.
+- **Set category:** puts one category (or Uncategorized) on every selected transaction.
+- **Expense Category cell:** each row's category is a dropdown.
+- **Nothing is saved until Save changes.** The cell and Set category only change what the screen shows:
+  - changed rows are highlighted;
+  - a bar fixed at the bottom of the screen shows "N unsaved changes", with **Save changes** and **Discard changes**;
+  - choosing a row's saved category again removes it from the unsaved changes;
+  - unsaved changes stay while you search, filter or change page;
+  - switching scope or discarding asks before dropping them.
+- **Save changes** asks once, then saves every change in one request, each with its own category. If anything is refused, nothing is saved and the unsaved changes stay on screen.
+- **Also use for future imports from these merchants** (on the Save bar) saves one vendor rule per merchant key (see `docs/CATEGORY_RULES.md`) of the changed transactions. A merchant is skipped if its transactions were given different categories in the same save, or set to Uncategorized.
 
 ## What changes
 
@@ -25,8 +32,8 @@ Posted transactions could not be recategorized before this change. The Transacti
 ## API
 
 - `GET /scopes/{scope}/transactions?search=&category=` gives the register page with filters; each item now carries `category_id`.
-- `GET /scopes/{scope}/transactions/ids?search=&category=` returns `{total, ids}`: every matching ID in register order, at most 10,000.
-- `POST /scopes/{scope}/transactions/category` takes `{transaction_ids: [1..10000], category_id: id | null, remember: bool}` and returns `{changed, unchanged, rules_saved}`. `remember` with a null category is refused (422).
+- `GET /scopes/{scope}/transactions/ids?search=&category=` returns `{total, ids, categories}`: every matching ID in register order with its saved category, at most 10,000.
+- `POST /scopes/{scope}/transactions/category` takes `{changes: [{transaction_id, category_id: id | null}] (1..10000), remember: bool}` and returns `{changed, unchanged, rules_saved}`. A transaction listed twice is refused (422).
 
 ## Tests
 
@@ -38,3 +45,8 @@ Posted transactions could not be recategorized before this change. The Transacti
   - bulk set: 55 changed;
   - setting a row's cell;
   - the filter counts afterwards.
+- A save-button check on the same ledger:
+  - 55 bulk and 1 cell change were staged, and nothing was written;
+  - choosing a cell's saved value again removed it from the unsaved changes;
+  - Discard dropped all of them;
+  - Save wrote exactly 1 transaction and 1 audit event.
