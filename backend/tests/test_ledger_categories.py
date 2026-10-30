@@ -1,0 +1,183 @@
+"""Changing the category of posted transactions: find them by description, pick many, set one category."""
+
+import json
+import sqlite3
+
+import pytest
+
+from test_categorization import category, rules
+from test_register import ledger, register, seed
+from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
+
+ROWS = [
+    ("2026-01-03", "KHORAK MARKET #112 TORONTO ON", 2500, None),
+    ("2026-01-05", "Khorak Market #87 Toronto ON", 1800, None),
+    ("2026-01-07", "Synthetic Coffee House", 450, None),
+    ("2026-01-09", "Synthetic 100% Refund_desk", None, 900),
+]
+
+
+def ids_of(client, scope, **params):
+    return client.get(f"/scopes/{scope}/transactions/ids", params=params)
+
+
+def set_category(client, scope, transaction_ids, category_id, remember=False):
+    return client.post(f"/scopes/{scope}/transactions/category",
+                       json={"transaction_ids": transaction_ids, "category_id": category_id, "remember": remember})
+
+
+def categories_in_ledger(db_path):
+    connection = sqlite3.connect(db_path)
+    rows = dict(connection.execute("SELECT description, category_id FROM transactions"))
+    connection.close()
+    return rows
+
+
+def audit(db_path, action):
+    connection = sqlite3.connect(db_path)
+    rows = connection.execute("SELECT entity_id, before_json, after_json FROM audit_events WHERE action = ? ORDER BY rowid", (action,)).fetchall()
+    connection.close()
+    return rows
+
+
+def test_search_finds_descriptions_ignoring_case_and_reports_the_match_count(api):
+    client, db_path, _ = api
+    seed(db_path, PERSONAL, ROWS)
+    body = register(client, PERSONAL, search="khorak").json()
+    assert body["total"] == 2
+    assert [item["cells"][2] for item in body["items"]] == ["Khorak Market #87 Toronto ON", "KHORAK MARKET #112 TORONTO ON"]
+    assert all(item["category_id"] is None for item in body["items"])
+
+
+def test_search_treats_wildcards_as_plain_text(api):
+    client, db_path, _ = api
+    seed(db_path, PERSONAL, ROWS)
+    assert register(client, PERSONAL, search="100%").json()["total"] == 1
+    assert register(client, PERSONAL, search="d_sk").json()["total"] == 0
+    assert register(client, PERSONAL, search="_desk").json()["total"] == 1
+
+
+def test_filter_by_uncategorized_or_one_category(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    assert set_category(client, PERSONAL, ids[:1], groceries["id"]).status_code == 200
+    assert register(client, PERSONAL, category="none").json()["total"] == 3
+    only = register(client, PERSONAL, category=groceries["id"]).json()
+    assert only["total"] == 1 and only["items"][0]["cells"][3] == "Groceries" and only["items"][0]["category_id"] == groceries["id"]
+    assert register(client, PERSONAL, search="khorak", category="none").json()["total"] == 1
+
+
+def test_ids_lists_every_match_across_pages(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, [(f"2026-02-{day:02d}", f"Khorak {day}", 100, None) for day in range(1, 29)] + ROWS[2:3])
+    body = ids_of(client, PERSONAL, search="KHORAK").json()
+    assert body["total"] == 28 and sorted(body["ids"]) == sorted(ids[:28])
+    assert register(client, PERSONAL, search="khorak", page_size=5).json()["total"] == 28
+
+
+def test_setting_a_category_on_many_changes_only_that_column(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    matches = ids_of(client, PERSONAL, search="khorak").json()["ids"]
+    before = ledger(db_path)
+    result = set_category(client, PERSONAL, matches, groceries["id"]).json()
+    assert result == {"changed": 2, "unchanged": 0, "rules_saved": 0}
+    after = ledger(db_path)
+    columns = [d[0] for d in sqlite3.connect(db_path).execute("SELECT * FROM transactions").description]
+    category_column, updated_column = columns.index("category_id"), columns.index("updated_at")
+    for old, new in zip(before, after):
+        changed = {i for i, (a, b) in enumerate(zip(old, new)) if a != b}
+        assert changed <= {category_column, updated_column}
+    assert categories_in_ledger(db_path) == {ROWS[0][1]: groceries["id"], ROWS[1][1]: groceries["id"], ROWS[2][1]: None, ROWS[3][1]: None}
+    again = set_category(client, PERSONAL, [ids[0], ids[0], ids[2]], groceries["id"]).json()
+    assert again == {"changed": 1, "unchanged": 1, "rules_saved": 0}
+
+
+def test_each_change_is_audited_with_ids_only(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    set_category(client, PERSONAL, ids[:2], groceries["id"])
+    set_category(client, PERSONAL, ids[:1], None)
+    events = audit(db_path, "transaction_category_changed")
+    assert [(e[0], json.loads(e[1]), json.loads(e[2])) for e in events] == [
+        (ids[0], {"category_id": None}, {"scope_id": PERSONAL, "category_id": groceries["id"]}),
+        (ids[1], {"category_id": None}, {"scope_id": PERSONAL, "category_id": groceries["id"]}),
+        (ids[0], {"category_id": groceries["id"]}, {"scope_id": PERSONAL, "category_id": None}),
+    ]
+    assert "khorak" not in json.dumps(events).casefold()
+
+
+def test_clearing_makes_transactions_uncategorized_and_reports_follow(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    set_category(client, PERSONAL, ids[:2], groceries["id"])
+    summary = client.get(f"/scopes/{PERSONAL}/reports/category-summary").json()["currencies"][0]["categories"]
+    assert next(c for c in summary if c["category_id"] == groceries["id"])["transaction_count"] == 2
+    set_category(client, PERSONAL, ids[:2], None)
+    assert register(client, PERSONAL, category="none").json()["total"] == 4
+
+
+def test_remember_saves_one_rule_per_merchant(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    result = set_category(client, PERSONAL, ids[:2], groceries["id"], remember=True).json()
+    assert result == {"changed": 2, "unchanged": 0, "rules_saved": 1}
+    assert [(r["match_text"], r["category_id"]) for r in rules(client, PERSONAL)] == [("khorak market", groceries["id"])]
+
+
+def test_remember_needs_a_category(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    assert set_category(client, PERSONAL, ids[:1], None, remember=True).status_code == 422
+
+
+def test_inactive_or_foreign_categories_are_refused_and_nothing_changes(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    old = category(client, PERSONAL, "Synthetic Old").json()
+    client.post(f"/scopes/{PERSONAL}/categories/{old['id']}/deactivate")
+    foreign = category(client, BUSINESS, "Synthetic Business").json()
+    before = ledger(db_path)
+    assert set_category(client, PERSONAL, ids, old["id"]).status_code == 409
+    assert set_category(client, PERSONAL, ids, foreign["id"]).status_code == 404
+    assert ledger(db_path) == before
+
+
+def test_a_transaction_of_another_scope_fails_the_whole_request(api):
+    client, db_path, _ = api
+    mine = seed(db_path, PERSONAL, ROWS)
+    theirs = seed(db_path, BUSINESS, ROWS[:1])
+    groceries = category(client, PERSONAL, "Groceries").json()
+    before = ledger(db_path)
+    response = set_category(client, PERSONAL, mine + theirs, groceries["id"])
+    assert response.status_code == 404 and response.json() == {"detail": "Transaction not found"}
+    assert ledger(db_path) == before
+
+
+@pytest.mark.parametrize("body", [
+    {"transaction_ids": [], "category_id": None},
+    {"transaction_ids": ["x"] * 10001, "category_id": None},
+    {"transaction_ids": ["x"], "category_id": None, "extra": 1},
+    {"transaction_ids": ["x"]},
+])
+def test_invalid_requests_are_rejected(api, body):
+    client, _, _ = api
+    assert client.post(f"/scopes/{PERSONAL}/transactions/category", json=body).status_code == 422
+
+
+def test_unknown_scope_is_not_found(api):
+    client, _, _ = api
+    assert register(client, "nope", search="x").status_code == 404
+    assert ids_of(client, "nope").status_code == 404
+    assert set_category(client, "nope", ["x"], None).status_code == 404
+
+
+def test_unknown_category_filter_matches_nothing(api):
+    client, db_path, _ = api
+    seed(db_path, PERSONAL, ROWS)
+    assert register(client, PERSONAL, category="no-such-id").json()["total"] == 0

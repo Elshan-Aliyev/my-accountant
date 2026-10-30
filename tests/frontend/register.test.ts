@@ -46,7 +46,7 @@ test("paging arithmetic and the empty, loading and error states", () => {
   assert.equal(pageCount(0, 50), 1);
   assert.equal(pageCount(120, 50), 3);
   assert.equal(registerPath("default-business", 2, 50), "/scopes/default-business/transactions?page=2&page_size=50");
-  const base: RegisterView = { scopeId: "s", page: 1, data: null, loading: true, error: "" };
+  const base: RegisterView = { scopeId: "s", page: 1, data: null, loading: true, error: "", filter: { search: "", category: "" } };
   assert.equal(registerStatus(base), "Loading transactions…");
   assert.equal(registerStatus({ ...base, loading: false, error: "Request failed (500)" }), "The register could not be loaded: Request failed (500)");
   assert.equal(registerStatus({ ...base, loading: false, data: page("s", 1, [], 0) }), "No posted transactions in this scope yet.");
@@ -74,7 +74,7 @@ test("switching scope clears rows at once, resets to page 1 and ignores the old 
   void loader.goTo(2);
   assert.equal(shown().page, 2);
   void loader.switchScope("default-business");
-  assert.deepEqual(shown(), { scopeId: "default-business", page: 1, data: null, loading: true, error: "" });
+  assert.deepEqual(shown(), { scopeId: "default-business", page: 1, data: null, loading: true, error: "", filter: { search: "", category: "" } });
   assert.equal(pending[1].signal.aborted, true);
   pending[1].resolve(page("default-personal", 2, ["p51"]));  // late Personal page
   pending[2].reject(new Error("Request failed (500)"));  // the current request fails
@@ -119,7 +119,7 @@ test("refresh after posting reloads the current page of the current scope", asyn
   assert.deepEqual(shown().data?.items.map((i) => i.id), ["new", "p1"]);
 });
 
-test("the register exposes only reads: no write actions exist", () => {
+test("the loader only reads: it has no write actions", () => {
   const { loader } = harness();
-  assert.deepEqual(Object.keys(loader).sort(), ["goTo", "reload", "switchScope"]);
+  assert.deepEqual(Object.keys(loader).sort(), ["goTo", "reload", "setFilter", "switchScope"]);
 });

@@ -12,7 +12,7 @@ import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewP
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
-import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { NO_FILTER, REGISTER_COLUMNS, REGISTER_PAGE_SIZE, categoryChangeBody, categoryChangeConfirmText, categoryChangePath, categoryChangeResultText, createRegisterLoader, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, selectionText, toRegisterRow, toggleIds, type CategoryChangeResult, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard, historyCountText, historyStatus } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
@@ -166,15 +166,23 @@ function App() {
   const shown = useRef({ scope: "", batch: "" });
   // Opening batch A and then B: the slower answers for A must not replace the panel for B.
   const panelGuard = useRef(createLatestGuard());
-  const [registerView, setRegisterView] = useState<RegisterView>({ scopeId: "", page: 1, data: null, loading: false, error: "" });
+  const [registerView, setRegisterView] = useState<RegisterView>({ scopeId: "", page: 1, data: null, loading: false, error: "", filter: NO_FILTER });
   const registerLoader = useRef<RegisterLoader | null>(null);
   if (!registerLoader.current) {
-    // Read-only: GET requests only. Late answers for another scope or an older page are dropped.
+    // GET requests only. Late answers for another scope, an older page or an older filter are dropped.
     registerLoader.current = createRegisterLoader(
-      (scope, page, signal) => request<RegisterPage>(configRef.current, registerPath(scope, page, REGISTER_PAGE_SIZE), { signal }),
+      (scope, page, signal, filter) => request<RegisterPage>(configRef.current, registerPath(scope, page, REGISTER_PAGE_SIZE, filter), { signal }),
       setRegisterView,
     );
   }
+  // Register search, filter and the selection a category is applied to (kept across pages, cleared by a new filter).
+  const [registerSearch, setRegisterSearch] = useState("");
+  const [registerCategoryFilter, setRegisterCategoryFilter] = useState("");
+  const [ledgerSelection, setLedgerSelection] = useState<Set<string>>(new Set());
+  const [ledgerCategory, setLedgerCategory] = useState("");
+  const [ledgerRemember, setLedgerRemember] = useState(false);
+  const [ledgerBusy, setLedgerBusy] = useState(false);
+  const [ledgerMessage, setLedgerMessage] = useState("");
   const [summaryView, setSummaryView] = useState<SummaryView>({ scopeId: "", range: { from: "", to: "" }, data: null, loading: false, error: "" });
   const [summaryRange, setSummaryRange] = useState<DateRange>({ from: "", to: "" });
   const summaryLoader = useRef<SummaryLoader | null>(null);
@@ -320,6 +328,11 @@ function App() {
       void categoriesLoader.current?.switchScope(scopeId);
       void rulesLoader.current?.switchScope(scopeId);
       void taxLoader.current?.switchScope(scopeId);
+      setRegisterSearch("");
+      setRegisterCategoryFilter("");
+      setLedgerSelection(new Set());
+      setLedgerCategory("");
+      setLedgerMessage("");
       void registerLoader.current?.switchScope(scopeId);
       setSummaryRange({ from: "", to: "" });
       void summaryLoader.current?.switchScope(scopeId);
@@ -1002,9 +1015,63 @@ function App() {
   const visibleTaxCategories = taxCategories.scopeId === scopeId ? taxCategories.items : [];
   const taxLoading = taxCategories.scopeId !== scopeId || taxCategories.loading;
   // Render-time guard: register rows are only shown for the scope they were loaded for.
-  const visibleRegister = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "" };
+  const visibleRegister: RegisterView = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "", filter: NO_FILTER };
   const registerMessage = serviceOnline ? registerStatus(visibleRegister) : "Connect to the local service to see transactions.";
   const registerPages = pageCount(visibleRegister.data?.total ?? 0, REGISTER_PAGE_SIZE);
+  const registerPageIds = visibleRegister.data?.items.map((item) => item.id) ?? [];
+  const registerPageSelection = pageSelection(ledgerSelection, registerPageIds);
+  const activeCategories = visibleCategories.filter((item) => item.is_active);
+
+  // Typing in the search box filters as you type (after a short pause), like a spreadsheet filter.
+  useEffect(() => {
+    if (!scopeId || registerView.scopeId !== scopeId) return;
+    const filter = { search: registerSearch.trim(), category: registerCategoryFilter };
+    if (filter.search === registerView.filter.search.trim() && filter.category === registerView.filter.category) return;
+    const timer = window.setTimeout(() => {
+      setLedgerSelection(new Set());
+      void registerLoader.current?.setFilter(filter);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [registerSearch, registerCategoryFilter, scopeId, registerView]);
+
+  const selectAllMatching = async () => {
+    setLedgerBusy(true);
+    setLedgerMessage("");
+    try {
+      const result = await request<{ total: number; ids: string[] }>(backendConfig, matchingIdsPath(scopeId, visibleRegister.filter));
+      setLedgerSelection(new Set(result.ids));
+      if (result.total > result.ids.length) setLedgerMessage(`Only the first ${result.ids.length} of ${result.total} matches were selected. Narrow the search to change the rest.`);
+    } catch (reason) {
+      setLedgerMessage(`The matching transactions could not be selected: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setLedgerBusy(false);
+    }
+  };
+
+  /** Set ``categoryId`` ("" = uncategorized) on posted transactions; a single row from its own cell is changed without a question. */
+  const applyLedgerCategory = async (ids: string[], categoryId: string, remember: boolean, confirmFirst: boolean) => {
+    if (!ids.length) return;
+    const scope = scopeId;
+    const name = categoryId ? visibleCategories.find((item) => item.id === categoryId)?.name ?? "" : null;
+    if (confirmFirst && !(await ask(categoryChangeConfirmText(ids.length, name, remember)))) return;
+    setLedgerBusy(true);
+    setLedgerMessage("");
+    try {
+      const result = await request<CategoryChangeResult>(backendConfig, categoryChangePath(scope),
+        { method: "POST", body: JSON.stringify(categoryChangeBody(ids, categoryId, remember)) });
+      setLedgerMessage(categoryChangeResultText(result, name));
+      if (confirmFirst) setLedgerSelection(new Set());
+      void registerLoader.current?.reload();
+      void summaryLoader.current?.reload();
+      void periodLoader.current?.reload();
+      if (result.rules_saved) void rulesLoader.current?.load();
+    } catch (reason) {
+      setLedgerMessage(`The category was not changed: ${reason instanceof Error ? reason.message : "request failed"}`);
+      void registerLoader.current?.reload();
+    } finally {
+      setLedgerBusy(false);
+    }
+  };
   const visibleSummary = summaryView.scopeId === scopeId ? summaryView : { scopeId, range: { from: "", to: "" }, data: null, loading: true, error: "" };
   const summaryRangeProblem = rangeProblem(summaryRange);
   const exportRangeProblem = rangeProblem(exportRange);
@@ -1464,16 +1531,61 @@ function App() {
               <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER</span><h2>Transaction register</h2></div>
               <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
             </div>
-            <p className="accounts-intro">Read-only. Posted transactions, newest first, exactly as stored. “—” means the value has not been established; HST is never estimated.</p>
+            <p className="accounts-intro">Posted transactions, newest first, exactly as stored. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Amounts, dates and tax stay as posted.</p>
+            <div className="register-toolbar">
+              <input type="search" aria-label="Search descriptions" placeholder="Search descriptions, e.g. Khorak" value={registerSearch} onChange={(e) => setRegisterSearch(e.target.value)} disabled={!serviceOnline} />
+              <select aria-label="Show category" value={registerCategoryFilter} onChange={(e) => setRegisterCategoryFilter(e.target.value)} disabled={!serviceOnline}>
+                <option value="">All categories</option>
+                <option value="none">Uncategorized only</option>
+                {visibleCategories.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_active ? "" : " (inactive)"}</option>)}
+              </select>
+              <button className="subtle-button" onClick={() => void selectAllMatching()} disabled={!serviceOnline || ledgerBusy || visibleRegister.loading || !visibleRegister.data?.total}>Select all {visibleRegister.data?.total ?? 0} matching</button>
+            </div>
+            {ledgerSelection.size > 0 && (
+              <div className="ledger-bulk-bar">
+                <strong>{selectionText(ledgerSelection.size, visibleRegister.data?.total ?? 0)}</strong>
+                <select aria-label="Category for selected transactions" value={ledgerCategory} onChange={(e) => setLedgerCategory(e.target.value)} disabled={ledgerBusy}>
+                  <option value="">Uncategorized</option>
+                  {activeCategories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+                <label className="checkbox-label"><input type="checkbox" checked={ledgerRemember && !!ledgerCategory} disabled={ledgerBusy || !ledgerCategory} onChange={(e) => setLedgerRemember(e.target.checked)} /> Also use for future imports from these merchants</label>
+                <button className="primary-button" onClick={() => void applyLedgerCategory([...ledgerSelection], ledgerCategory, ledgerRemember, true)} disabled={ledgerBusy}>Set category</button>
+                <button className="subtle-button" onClick={() => setLedgerSelection(new Set())} disabled={ledgerBusy}>Clear selection</button>
+              </div>
+            )}
+            {ledgerMessage && <div className="detail-empty" role="status">{ledgerMessage}</div>}
+            {!activeCategories.length && serviceOnline && !categoriesLoading && <div className="detail-empty">No active categories in this scope yet. Add them in <a href={settingsHash("categories")}>Settings → Categories and rules</a>.</div>}
             {registerMessage && <div className={`detail-empty ${visibleRegister.error ? "register-error" : ""}`}>{registerMessage}</div>}
             {!!visibleRegister.data?.items.length && (
               <div className="register-scroll" role="region" aria-label="Transaction register" tabIndex={0}>
                 <table className="register-table">
-                  <thead><tr>{REGISTER_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                  <thead><tr>
+                    <th scope="col" className="select-cell"><input type="checkbox" aria-label="Select all on this page" checked={registerPageSelection === "all"}
+                      ref={(box) => { if (box) box.indeterminate = registerPageSelection === "some"; }}
+                      onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, registerPageIds, e.target.checked))} disabled={ledgerBusy} /></th>
+                    {REGISTER_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}
+                  </tr></thead>
                   <tbody>
-                    {visibleRegister.data.items.map((item) => (
-                      <tr key={item.id}>{toRegisterRow(item).map((cell, index) => <td key={index} className={index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}</tr>
-                    ))}
+                    {visibleRegister.data.items.map((item) => {
+                      const cells = toRegisterRow(item);
+                      const current = item.category_id ?? "";
+                      const currentInactive = !!current && !activeCategories.some((category) => category.id === current);
+                      return (
+                        <tr key={item.id} className={ledgerSelection.has(item.id) ? "selected-row" : ""}>
+                          <td className="select-cell"><input type="checkbox" aria-label={`Select ${cells[0]} ${cells[2]}`} checked={ledgerSelection.has(item.id)} onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, [item.id], e.target.checked))} disabled={ledgerBusy} /></td>
+                          {cells.map((cell, index) => index === 3
+                            ? <td key={index} className="category-cell">
+                                <select aria-label={`Expense category for ${cells[0]} ${cells[2]}`} value={current} disabled={ledgerBusy || !serviceOnline}
+                                  onChange={(e) => void applyLedgerCategory([item.id], e.target.value, false, false)}>
+                                  <option value="">Uncategorized</option>
+                                  {currentInactive && <option value={current} disabled>{cell} (inactive)</option>}
+                                  {activeCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                                </select>
+                              </td>
+                            : <td key={index} className={index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -43,7 +43,8 @@ from accounting.tax import (
     rename_tax_category,
 )
 from accounting.posting import PostingError, post_batch
-from accounting.register import MAX_PAGE_SIZE, RegisterError, list_transactions
+from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, list_transactions, matching_ids
+from accounting.ledger_categories import set_transaction_category
 from accounting.reports import ReportError, category_summary, period_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
@@ -177,6 +178,13 @@ class AccountCreate(BaseModel):
 
     _name = field_validator("name")(_valid_name)
     _number = field_validator("account_number")(_valid_account_number)
+
+
+class TransactionCategoryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    transaction_ids: list[str] = Field(min_length=1, max_length=MAX_MATCHING_IDS)
+    category_id: str | None = Field(max_length=100)
+    remember: StrictBool = False
 
 
 class RuleUpdate(BaseModel):
@@ -511,13 +519,36 @@ def get_register(
     scope_id: str,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE),
+    search: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None, max_length=100),
 ) -> dict:
-    """Read-only 12-column register of the scope's posted transactions, newest first."""
+    """12-column register of the scope's posted transactions, newest first, optionally filtered."""
     try:
         with _connection() as connection:
-            return list_transactions(connection, scope_id, page, page_size)
+            return list_transactions(connection, scope_id, page, page_size, search, category)
     except RegisterError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/transactions/ids")
+def get_matching_ids(scope_id: str, search: str | None = Query(default=None, max_length=200),
+                     category: str | None = Query(default=None, max_length=100)) -> dict:
+    """Every transaction ID matching the register filters, so a change can cover all matches."""
+    try:
+        with _connection() as connection:
+            return matching_ids(connection, scope_id, search, category)
+    except RegisterError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/scopes/{scope_id}/transactions/category")
+def change_transaction_category(scope_id: str, request: TransactionCategoryUpdate) -> dict:
+    """Set (or clear) the expense category of posted transactions; nothing else about them changes."""
+    try:
+        with _connection() as connection:
+            return set_transaction_category(connection, scope_id, request.transaction_ids, request.category_id, request.remember)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
 
 
 @app.get("/scopes/{scope_id}/reports/category-summary")

@@ -1,4 +1,5 @@
-/** Read-only 12-column transaction register for one accounting scope (values exactly as stored in the ledger). */
+/** 12-column transaction register for one accounting scope (values exactly as stored in the ledger), with search and
+ * category filters and the one change posted transactions allow: their expense category. */
 
 export const REGISTER_COLUMNS = [
   "Date", "Payment Source", "Description", "Expense Category", "Tax category", "Withdrawal (HST)", "Deposit (HST)",
@@ -11,12 +12,17 @@ export type RegisterItem = {
   /** In REGISTER_COLUMNS order; amounts are integer cents in ``currency``, null when not established. */
   cells: Cell[];
   currency: string;
+  category_id?: string | null;
   account_id: string | null;
   account_name: string | null;
   source_record_id: string | null;
 };
 export type RegisterPage = { scope_id: string; columns: string[]; page: number; page_size: number; total: number; items: RegisterItem[] };
-export type RegisterView = { scopeId: string; page: number; data: RegisterPage | null; loading: boolean; error: string };
+/** ``search``: the description contains it (any case); ``category``: "" for all, "none" for uncategorized, or a category ID. */
+export type RegisterFilter = { search: string; category: string };
+export const NO_FILTER: RegisterFilter = { search: "", category: "" };
+export type RegisterView = { scopeId: string; page: number; data: RegisterPage | null; loading: boolean; error: string; filter: RegisterFilter };
+export type CategoryChangeResult = { changed: number; unchanged: number; rules_saved: number };
 
 export const REGISTER_PAGE_SIZE = 50;
 const AMOUNT_COLUMNS = new Set([5, 6, 7, 8, 9, 11]);
@@ -47,30 +53,101 @@ export function pageCount(total: number, pageSize: number): number {
   return Math.max(1, Math.ceil(total / pageSize));
 }
 
-export function registerPath(scopeId: string, page: number, pageSize: number): string {
-  return `/scopes/${encodeURIComponent(scopeId)}/transactions?page=${page}&page_size=${pageSize}`;
+function filterQuery(filter: RegisterFilter): string {
+  const params = new URLSearchParams();
+  if (filter.search.trim()) params.set("search", filter.search.trim());
+  if (filter.category) params.set("category", filter.category);
+  return params.toString();
+}
+
+export function isFiltered(filter: RegisterFilter): boolean {
+  return filterQuery(filter) !== "";
+}
+
+export function registerPath(scopeId: string, page: number, pageSize: number, filter: RegisterFilter = NO_FILTER): string {
+  const query = filterQuery(filter);
+  return `/scopes/${encodeURIComponent(scopeId)}/transactions?page=${page}&page_size=${pageSize}${query ? `&${query}` : ""}`;
+}
+
+/** Every transaction ID matching the filter, for "select all matching". */
+export function matchingIdsPath(scopeId: string, filter: RegisterFilter): string {
+  const query = filterQuery(filter);
+  return `/scopes/${encodeURIComponent(scopeId)}/transactions/ids${query ? `?${query}` : ""}`;
+}
+
+export function categoryChangePath(scopeId: string): string {
+  return `/scopes/${encodeURIComponent(scopeId)}/transactions/category`;
 }
 
 export function registerStatus(view: RegisterView): string {
   if (view.error) return `The register could not be loaded: ${view.error}`;
   if (view.loading || !view.data) return "Loading transactions…";
-  return view.data.total === 0 ? "No posted transactions in this scope yet." : "";
+  if (view.data.total > 0) return "";
+  return isFiltered(view.filter) ? "No posted transactions match this search or filter." : "No posted transactions in this scope yet.";
+}
+
+export function pageSelection(selected: ReadonlySet<string>, pageIds: string[]): "none" | "some" | "all" {
+  const count = pageIds.filter((id) => selected.has(id)).length;
+  if (!count) return "none";
+  return count === pageIds.length ? "all" : "some";
+}
+
+/** A copy of ``selected`` with ``ids`` added (``on``) or removed. */
+export function toggleIds(selected: ReadonlySet<string>, ids: string[], on: boolean): Set<string> {
+  const next = new Set(selected);
+  for (const id of ids) {
+    if (on) next.add(id);
+    else next.delete(id);
+  }
+  return next;
+}
+
+const transactions = (count: number) => `${count} transaction${count === 1 ? "" : "s"}`;
+const postedTransactions = (count: number) => `${count} posted transaction${count === 1 ? "" : "s"}`;
+
+export function selectionText(selectedCount: number, matchCount: number): string {
+  if (!selectedCount) return "";
+  if (selectedCount === matchCount && matchCount > 1) return `All ${matchCount} matching transactions selected`;
+  return `${transactions(selectedCount)} selected`;
+}
+
+/** ``categoryId`` "" means uncategorized; a rule is never saved for that. */
+export function categoryChangeBody(ids: string[], categoryId: string, remember: boolean) {
+  return { transaction_ids: ids, category_id: categoryId || null, remember: Boolean(categoryId) && remember };
+}
+
+export function categoryChangeConfirmText(count: number, categoryName: string | null, remember: boolean): string {
+  const kept = "Amounts, dates and tax stay as posted.";
+  if (categoryName === null) return `Make ${postedTransactions(count)} uncategorized? ${kept}`;
+  const future = remember ? ` Future imports from the same merchants will also get “${categoryName}”.` : "";
+  return `Set the category of ${postedTransactions(count)} to “${categoryName}”? ${kept}${future}`;
+}
+
+export function categoryChangeResultText(result: CategoryChangeResult, categoryName: string | null): string {
+  const target = categoryName === null ? "uncategorized" : `“${categoryName}”`;
+  if (!result.changed) return `Nothing changed: all ${result.unchanged} already had ${target}.`;
+  const already = result.unchanged ? ` (${result.unchanged} already had it)` : "";
+  if (categoryName === null) return `${transactions(result.changed)} ${result.changed === 1 ? "is" : "are"} now uncategorized${already}.`;
+  const rules = result.rules_saved ? ` Saved ${result.rules_saved} rule${result.rules_saved === 1 ? "" : "s"} for future imports.` : "";
+  return `${target} set on ${transactions(result.changed)}${already}.${rules}`;
 }
 
 export type RegisterLoader = {
-  /** Show an empty, loading register for the new scope at once (page 1), then load it. */
+  /** Show an empty, loading register for the new scope at once (page 1, no filter), then load it. */
   switchScope: (scopeId: string) => Promise<void>;
   goTo: (page: number) => Promise<void>;
-  /** Reload the current page, e.g. after posting. */
+  /** Apply a search or category filter and show its page 1. */
+  setFilter: (filter: RegisterFilter) => Promise<void>;
+  /** Reload the current page, e.g. after posting or a category change. */
   reload: () => Promise<void>;
 };
 
 /** Same protection as the import-history loader: only the newest request for the selected scope is shown. */
 export function createRegisterLoader(
-  fetchPage: (scopeId: string, page: number, signal: AbortSignal) => Promise<RegisterPage>,
+  fetchPage: (scopeId: string, page: number, signal: AbortSignal, filter: RegisterFilter) => Promise<RegisterPage>,
   show: (view: RegisterView) => void,
 ): RegisterLoader {
-  let view: RegisterView = { scopeId: "", page: 1, data: null, loading: false, error: "" };
+  let view: RegisterView = { scopeId: "", page: 1, data: null, loading: false, error: "", filter: NO_FILTER };
   let latest = 0;
   let controller: AbortController | null = null;
   const update = (next: RegisterView) => {
@@ -80,7 +157,7 @@ export function createRegisterLoader(
 
   const load = async (page: number) => {
     if (!view.scopeId) return;
-    const scopeId = view.scopeId;
+    const { scopeId, filter } = view;
     const request = ++latest;
     controller?.abort();
     const own = new AbortController();
@@ -88,8 +165,8 @@ export function createRegisterLoader(
     update({ ...view, page, loading: true, error: "" });
     const isCurrent = () => request === latest && scopeId === view.scopeId;
     try {
-      const data = await fetchPage(scopeId, page, own.signal);
-      if (isCurrent() && data.scope_id === scopeId) update({ scopeId, page, data, loading: false, error: "" });
+      const data = await fetchPage(scopeId, page, own.signal, filter);
+      if (isCurrent() && data.scope_id === scopeId) update({ scopeId, page, data, loading: false, error: "", filter });
     } catch (error) {
       if (isCurrent()) update({ ...view, loading: false, error: error instanceof Error ? error.message : "Request failed." });
     }
@@ -97,10 +174,14 @@ export function createRegisterLoader(
 
   return {
     switchScope(scopeId: string) {
-      update({ scopeId, page: 1, data: null, loading: true, error: "" });
+      update({ scopeId, page: 1, data: null, loading: true, error: "", filter: NO_FILTER });
       return load(1);
     },
     goTo: (page: number) => load(Math.max(1, page)),
+    setFilter(filter: RegisterFilter) {
+      view = { ...view, filter };
+      return load(1);
+    },
     reload: () => load(view.page),
   };
 }

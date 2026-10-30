@@ -232,3 +232,12 @@ a.nav-item { text-decoration: none; }
 .settings-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
 .settings-tabs a { padding: 9px 14px; color: var(--muted); font-size: 11px; font-weight: 600; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .settings-tabs a.active { color: var(--ink); border-bottom-color: currentColor; }
+.register-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 10px; }
+.register-toolbar input[type="search"] { flex: 1 1 240px; min-width: 0; padding: 7px 10px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 11px; }
+.register-toolbar select, .ledger-bulk-bar select { padding: 6px 8px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 11px; background: white; }
+.ledger-bulk-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 10px; padding: 10px 12px; background: #eef6f0; border: 1px solid #cfe3d4; border-radius: 8px; font-size: 11px; }
+.checkbox-label { display: inline-flex; align-items: center; gap: 6px; color: #4e5d53; }
+.register-table .select-cell { width: 22px; text-align: center; }
+.register-table .category-cell select { width: 100%; min-width: 130px; padding: 2px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; font: inherit; color: inherit; }
+.register-table .category-cell select:hover, .register-table .category-cell select:focus { border-color: #cfd9d1; background: white; }
+.register-table tr.selected-row td { background: #f1f8f3; }
