@@ -165,3 +165,14 @@ def test_card_rows_match_the_registered_card_by_its_printed_number(api):
         assert (row["review"]["account_id"], row["review"]["account_source"]) == (card["id"], "statement")
         assert (row["effective"]["currency"], row["currency_source"]) == ("CAD", "account")
         assert not {"account_missing", "currency_missing", "currency_needs_review"} & {f["code"] for f in row["findings"]}
+
+
+def test_the_unread_page_row_explains_what_the_reconciliation_says_about_it():
+    rows, _ = parse(card_statement())
+    unread = next(r for r in rows if not is_statement(r))
+    notes = imports.interpretation_notes(details(unread))
+    assert notes[0].startswith("Page 2 has no text the app can read")
+    assert any("totals match the transactions read from the other pages" in note for note in notes)
+    rows, _ = parse(card_statement(purchase_total="145.26"))
+    unread = next(r for r in rows if not is_statement(r))
+    assert any("do not match" in note and "may hold transactions" in note for note in imports.interpretation_notes(details(unread)))

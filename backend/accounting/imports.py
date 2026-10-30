@@ -534,6 +534,14 @@ def _parse_pdf(data: bytes) -> tuple[list[dict[str, Any]], int]:
     statement = parse_statement(text_pages)
     if statement is not None:
         records = finalize(statement, unread)
+        reconciled = all(statement["checks"].values())
+        for page_number in unread:  # say what the statement's own totals tell about a page that could not be read
+            page_records[page_number][0]["record_json"] = json.dumps({"statement_notes": [
+                f"Page {page_number} has no text the app can read (it is a picture, and OCR is not available), so nothing was taken from it.",
+                "The statement's totals match the transactions read from the other pages, so this page holds no transactions that "
+                "change those totals. Look at the page, then exclude this row." if reconciled else
+                "The statement's totals do not match the transactions read from the other pages, so this page may hold transactions. "
+                "Look at the page before deciding."]})
         for page_number in sorted(page_records):  # unread or OCR'd pages keep their place in page order
             records.extend(page_records[page_number])
         records.sort(key=lambda record: int(record["source_locator"].split(":")[1]))

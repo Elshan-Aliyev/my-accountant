@@ -204,7 +204,7 @@ def test_non_transaction_rows_must_be_excluded(api):
     batch = import_csv(api, PERSONAL, "Note,Other\nhello,world\n")  # no recognisable columns
     (row,) = records(client, PERSONAL, batch["id"])
     result = validation(client, PERSONAL, batch["id"])
-    assert "not_a_transaction" in codes(result["rows"][0]) and result["ready"] is False
+    assert codes(result["rows"][0]) == ["not_a_transaction"] and result["ready"] is False  # only the action that applies
     excluded = review(client, PERSONAL, row["id"], {"excluded": True}).json()
     assert excluded["review"]["status"] == "excluded" and excluded["findings"] == []
     after = validation(client, PERSONAL, batch["id"])

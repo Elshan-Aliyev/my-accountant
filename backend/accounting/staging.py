@@ -278,6 +278,10 @@ def _findings(row: sqlite3.Row, has_evidence: bool, overlapped: bool) -> list[di
         return []
     effective = _effective(row)
     reasons = set(json.loads(row["review_reasons_json"] or "[]"))
+    if reasons & NOT_TRANSACTION_REASONS:
+        # Not a transaction (an unread page, unrecognised columns...): excluding it is the only thing to do, so the
+        # missing account, date, amount... that follow from it are not listed as separate tasks.
+        return [{"code": "not_a_transaction", "field": FINDINGS["not_a_transaction"][0], "message": FINDINGS["not_a_transaction"][1]}]
     codes: set[str] = set()
     if not row["account_id"] or row["account_scope"] != row["scope_id"]:
         codes.add("account_missing")
