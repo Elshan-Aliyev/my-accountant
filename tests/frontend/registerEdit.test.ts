@@ -10,15 +10,15 @@ import {
 
 test("filters are added to the register path only when set, and encoded", () => {
   assert.equal(registerPath("s", 1, 50, NO_FILTER), "/scopes/s/transactions?page=1&page_size=50");
-  assert.equal(registerPath("s", 2, 50, { search: "  Khorak & Co ", category: "none" }),
+  assert.equal(registerPath("s", 2, 50, { ...NO_FILTER, search: "  Khorak & Co ", category: "none" }),
     "/scopes/s/transactions?page=2&page_size=50&search=Khorak+%26+Co&category=none");
-  assert.equal(matchingIdsPath("s", { search: "khorak", category: "" }), "/scopes/s/transactions/ids?search=khorak");
+  assert.equal(matchingIdsPath("s", { ...NO_FILTER, search: "khorak" }), "/scopes/s/transactions/ids?search=khorak");
   assert.equal(categoryChangePath("my scope"), "/scopes/my%20scope/transactions/category");
 });
 
 test("an empty filtered result says nothing matches, not that the ledger is empty", () => {
   const data: RegisterPage = { scope_id: "s", columns: [], page: 1, page_size: 50, total: 0, items: [] };
-  const view: RegisterView = { scopeId: "s", page: 1, data, loading: false, error: "", filter: { search: "khorak", category: "" } };
+  const view: RegisterView = { scopeId: "s", page: 1, data, loading: false, error: "", filter: { ...NO_FILTER, search: "khorak" } };
   assert.equal(registerStatus(view), "No posted transactions match this search or filter.");
   assert.equal(registerStatus({ ...view, filter: NO_FILTER }), "No posted transactions in this scope yet.");
 });
@@ -89,7 +89,7 @@ test("a new filter reloads page 1 with that filter, and switching scope clears i
   }, (view) => views.push(view));
   await loader.switchScope("s");
   await loader.goTo(3);
-  await loader.setFilter({ search: "khorak", category: "" });
+  await loader.setFilter({ ...NO_FILTER, search: "khorak" });
   assert.deepEqual(calls.at(-1), { scope: "s", page: 1, search: "khorak" });
   assert.equal(views.at(-1)?.filter.search, "khorak");
   await loader.reload();

@@ -17,10 +17,28 @@ export type RegisterItem = {
   account_name: string | null;
   source_record_id: string | null;
 };
-export type RegisterPage = { scope_id: string; columns: string[]; page: number; page_size: number; total: number; items: RegisterItem[] };
-/** ``search``: the description contains it (any case); ``category``: "" for all, "none" for uncategorized, or a category ID. */
-export type RegisterFilter = { search: string; category: string };
-export const NO_FILTER: RegisterFilter = { search: "", category: "" };
+/** Totals of every match in one currency (not just the page). */
+export type CurrencyTotals = { currency: string; count: number; money_out_minor: number; money_in_minor: number; amount_unknown_count: number };
+export type RegisterPage = {
+  scope_id: string; columns: string[]; page: number; page_size: number; total: number; totals?: CurrencyTotals[]; items: RegisterItem[];
+};
+/** One match from the matching-IDs list: enough to stage a category and total a selection. */
+export type MatchItem = { id: string; category_id: string | null; currency: string; withdrawal_minor: number | null; deposit_minor: number | null };
+export type KnownAmounts = Pick<MatchItem, "currency" | "withdrawal_minor" | "deposit_minor">;
+export type SortKey = "date" | "source" | "description" | "category" | "withdrawal" | "deposit";
+/** Register column index -> its sort key (the columns that can be sorted). */
+export const SORTABLE_COLUMNS: Partial<Record<number, SortKey>> = { 0: "date", 1: "source", 2: "description", 3: "category", 5: "withdrawal", 6: "deposit" };
+export const PAGE_SIZES = [50, 200, 1000] as const;
+/** What the register shows, as typed: ``search`` (description, or an amount as shown), ``category`` ("" all, "none"
+ * uncategorized, or an ID), ``account``, inclusive ISO dates, ``direction`` ("" both, "out", "in"), amounts as typed
+ * (dollars), the sort and the page size. */
+export type RegisterFilter = {
+  search: string; category: string; account: string; dateFrom: string; dateTo: string; direction: "" | "out" | "in";
+  amountMin: string; amountMax: string; sort: SortKey; dir: "asc" | "desc"; pageSize: number;
+};
+export const NO_FILTER: RegisterFilter = {
+  search: "", category: "", account: "", dateFrom: "", dateTo: "", direction: "", amountMin: "", amountMax: "", sort: "date", dir: "desc", pageSize: 50,
+};
 export type RegisterView = { scopeId: string; page: number; data: RegisterPage | null; loading: boolean; error: string; filter: RegisterFilter };
 export type CategoryChangeResult = { changed: number; unchanged: number; rules_saved: number };
 
@@ -53,15 +71,85 @@ export function pageCount(total: number, pageSize: number): number {
   return Math.max(1, Math.ceil(total / pageSize));
 }
 
-function filterQuery(filter: RegisterFilter): string {
+/** Dollars as typed ("$1,800.00", "45.2") to exact cents; null when empty, "invalid" otherwise. */
+export function parseAmount(text: string): number | null | "invalid" {
+  const plain = text.replace(/[\s$,]/g, "");
+  if (!plain) return null;
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(plain);
+  if (!match) return "invalid";
+  return Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+}
+
+/** Why the typed filter cannot be applied ("" when it can). */
+export function filterProblem(filter: RegisterFilter): string {
+  const min = parseAmount(filter.amountMin);
+  const max = parseAmount(filter.amountMax);
+  if (min === "invalid" || max === "invalid") return "Amounts must be numbers like 45.20.";
+  if (min !== null && max !== null && min > max) return "The minimum amount is above the maximum.";
+  if (filter.dateFrom && filter.dateTo && filter.dateFrom > filter.dateTo) return "The start date is after the end date.";
+  return "";
+}
+
+function filterParams(filter: RegisterFilter): URLSearchParams {
   const params = new URLSearchParams();
-  if (filter.search.trim()) params.set("search", filter.search.trim());
-  if (filter.category) params.set("category", filter.category);
+  const set = (name: string, value: string | number | null | "invalid") => {
+    if (value !== null && value !== "" && value !== "invalid") params.set(name, String(value));
+  };
+  set("search", filter.search.trim());
+  set("category", filter.category);
+  set("account", filter.account);
+  set("date_from", filter.dateFrom);
+  set("date_to", filter.dateTo);
+  set("direction", filter.direction);
+  set("amount_min", parseAmount(filter.amountMin));
+  set("amount_max", parseAmount(filter.amountMax));
+  return params;
+}
+
+function filterQuery(filter: RegisterFilter): string {
+  const params = filterParams(filter);
+  if (filter.sort !== NO_FILTER.sort || filter.dir !== NO_FILTER.dir) {
+    params.set("sort", filter.sort);
+    params.set("dir", filter.dir);
+  }
   return params.toString();
 }
 
+/** True when rows are being left out (sorting and page size do not count). */
 export function isFiltered(filter: RegisterFilter): boolean {
-  return filterQuery(filter) !== "";
+  return filterParams(filter).toString() !== "";
+}
+
+/** Sort by ``key``; the same key again reverses it. Text sorts A→Z first; dates and amounts largest first. */
+export function sortedBy(filter: RegisterFilter, key: SortKey): RegisterFilter {
+  if (filter.sort === key) return { ...filter, dir: filter.dir === "asc" ? "desc" : "asc" };
+  return { ...filter, sort: key, dir: key === "source" || key === "description" || key === "category" ? "asc" : "desc" };
+}
+
+export function sortIndicator(filter: RegisterFilter, key: SortKey): string {
+  if (filter.sort !== key) return "";
+  return filter.dir === "asc" ? " ▲" : " ▼";
+}
+
+export function totalsText(totals: CurrencyTotals[]): string {
+  return totals.map((group) => `${group.currency}: out ${formatSignedMinor(group.money_out_minor)}, in ${formatSignedMinor(group.money_in_minor)}`
+    + (group.amount_unknown_count ? ` (${group.amount_unknown_count} without an amount)` : "")).join(" · ");
+}
+
+/** Totals of the selected rows, from the amounts the screen has loaded for them (every selected row has been loaded). */
+export function selectionTotals(selected: ReadonlySet<string>, known: ReadonlyMap<string, KnownAmounts>): CurrencyTotals[] {
+  const groups = new Map<string, CurrencyTotals>();
+  for (const id of selected) {
+    const row = known.get(id);
+    if (!row) continue;
+    const group = groups.get(row.currency) ?? { currency: row.currency, count: 0, money_out_minor: 0, money_in_minor: 0, amount_unknown_count: 0 };
+    group.count += 1;
+    group.money_out_minor += row.withdrawal_minor ?? 0;
+    group.money_in_minor += row.deposit_minor ?? 0;
+    if (row.withdrawal_minor === null && row.deposit_minor === null) group.amount_unknown_count += 1;
+    groups.set(row.currency, group);
+  }
+  return [...groups.values()].sort((a, b) => a.currency.localeCompare(b.currency));
 }
 
 export function registerPath(scopeId: string, page: number, pageSize: number, filter: RegisterFilter = NO_FILTER): string {

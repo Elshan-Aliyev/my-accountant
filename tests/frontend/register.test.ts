@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  REGISTER_COLUMNS, createRegisterLoader, formatSignedMinor, pageCount, registerPath, registerStatus, toRegisterRow,
+  NO_FILTER, REGISTER_COLUMNS, createRegisterLoader, formatSignedMinor, pageCount, registerPath, registerStatus, toRegisterRow,
   type RegisterItem, type RegisterPage, type RegisterView,
 } from "../../src/register.ts";
 
@@ -46,7 +46,7 @@ test("paging arithmetic and the empty, loading and error states", () => {
   assert.equal(pageCount(0, 50), 1);
   assert.equal(pageCount(120, 50), 3);
   assert.equal(registerPath("default-business", 2, 50), "/scopes/default-business/transactions?page=2&page_size=50");
-  const base: RegisterView = { scopeId: "s", page: 1, data: null, loading: true, error: "", filter: { search: "", category: "" } };
+  const base: RegisterView = { scopeId: "s", page: 1, data: null, loading: true, error: "", filter: NO_FILTER };
   assert.equal(registerStatus(base), "Loading transactions…");
   assert.equal(registerStatus({ ...base, loading: false, error: "Request failed (500)" }), "The register could not be loaded: Request failed (500)");
   assert.equal(registerStatus({ ...base, loading: false, data: page("s", 1, [], 0) }), "No posted transactions in this scope yet.");
@@ -74,7 +74,7 @@ test("switching scope clears rows at once, resets to page 1 and ignores the old 
   void loader.goTo(2);
   assert.equal(shown().page, 2);
   void loader.switchScope("default-business");
-  assert.deepEqual(shown(), { scopeId: "default-business", page: 1, data: null, loading: true, error: "", filter: { search: "", category: "" } });
+  assert.deepEqual(shown(), { scopeId: "default-business", page: 1, data: null, loading: true, error: "", filter: NO_FILTER });
   assert.equal(pending[1].signal.aborted, true);
   pending[1].resolve(page("default-personal", 2, ["p51"]));  // late Personal page
   pending[2].reject(new Error("Request failed (500)"));  // the current request fails

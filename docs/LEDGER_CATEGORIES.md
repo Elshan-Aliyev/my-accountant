@@ -50,3 +50,46 @@ Posted transactions could not be recategorized before this change. The Transacti
   - choosing a cell's saved value again removed it from the unsaved changes;
   - Discard dropped all of them;
   - Save wrote exactly 1 transaction and 1 audit event.
+
+## Filters, sorting and totals (spreadsheet-style)
+
+The register's filters work like spreadsheet column filters. They all combine, and they apply as you type.
+
+- **Search** matches descriptions. It also matches amounts as shown: `45.20`, `$1,800.00` or `19.99` find rows whose amount contains that text.
+- **Category:** All, Uncategorized, or one category.
+- **Account:** All, or one account.
+- **From / To dates:** inclusive.
+- **Money:** in and out, out only, or in only.
+- **Amount from / to:** inclusive, typed as dollars, whichever direction the money moved. Anything that isn't an amount is refused on screen with a reason.
+- **Clear filters** keeps the sort order and page size.
+- **Sorting:** click a column heading (Date, Payment Source, Description, Expense Category, Withdrawal, Deposit) to sort by it, and click it again to reverse.
+  - Text sorts A→Z first; dates and amounts sort largest first.
+  - Ties keep a stable order, so pages never repeat or skip rows.
+- **Totals:**
+  - the line above the table gives the number of matches and money out and in per currency, over every match rather than just the page, and counts rows without an amount separately;
+  - the selection bar totals the selected rows the same way, even across pages.
+- **Rows per page:** 50, 200 or 1,000.
+- **Layout:**
+  - the table scrolls inside its own frame, so its headings stay in view;
+  - dates stay on one line, and the text is larger;
+  - the page itself no longer scrolls sideways (`.main-content` has `min-width: 0`).
+
+API additions:
+- **`GET /transactions` and `/transactions/ids`** accept `account`, `date_from`, `date_to`, `direction` (out or in), `amount_min` and `amount_max` (in cents), `sort` (date, source, description, category, withdrawal, deposit) and `dir` (asc or desc). A bad value returns 422.
+- **`GET /transactions`** returns `totals` (per currency: count, money out, money in, and the number of rows without an amount) and allows `page_size` up to 1000.
+- **`/transactions/ids`** returns `items` with each match's id, category, currency and amounts.
+
+Tests:
+- `backend/tests/test_register_filters.py`
+- `tests/frontend/registerFilters.test.ts`
+- A UI check on the synthetic ledger, all 11 passing:
+  - totals;
+  - amount search;
+  - an amount range with its totals;
+  - a bad amount is refused;
+  - clearing filters;
+  - money in only;
+  - a date range;
+  - sorting by withdrawal and reversing it;
+  - selection totals;
+  - 1,000 rows per page.

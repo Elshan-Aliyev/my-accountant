@@ -12,7 +12,7 @@ import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewP
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
-import { NO_FILTER, REGISTER_COLUMNS, REGISTER_PAGE_SIZE, categoryChangePath, createRegisterLoader, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, saveBody, saveConfirmText, saveResultText, selectionText, shownCategory, stageCategory, toRegisterRow, toggleIds, unsavedText, type CategoryChangeResult, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard, historyCountText, historyStatus } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
@@ -171,17 +171,23 @@ function App() {
   if (!registerLoader.current) {
     // GET requests only. Late answers for another scope, an older page or an older filter are dropped.
     registerLoader.current = createRegisterLoader(
-      (scope, page, signal, filter) => request<RegisterPage>(configRef.current, registerPath(scope, page, REGISTER_PAGE_SIZE, filter), { signal })
+      (scope, page, signal, filter) => request<RegisterPage>(configRef.current, registerPath(scope, page, filter.pageSize, filter), { signal })
         .then((data) => {
-          data.items.forEach((item) => savedCategories.current.set(item.id, item.category_id ?? ""));
+          data.items.forEach((item) => {
+            savedCategories.current.set(item.id, item.category_id ?? "");
+            knownAmounts.current.set(item.id, { currency: item.currency, withdrawal_minor: item.cells[5] as number | null, deposit_minor: item.cells[6] as number | null });
+          });
           return data;
         }),
       setRegisterView,
     );
   }
-  // Register search, filter and the selection a category is applied to (kept across pages, cleared by a new filter).
-  const [registerSearch, setRegisterSearch] = useState("");
-  const [registerCategoryFilter, setRegisterCategoryFilter] = useState("");
+  // The register's filters, sort and page size as typed (applied after a short pause), and the selection a category
+  // is applied to (kept across pages and sorting, cleared when the filters change).
+  const [registerDraft, setRegisterDraft] = useState<RegisterFilter>(NO_FILTER);
+  const editDraft = (changes: Partial<RegisterFilter>) => setRegisterDraft((current) => ({ ...current, ...changes }));
+  // Amounts of every row loaded (pages and "select all"), to total a selection that spans pages.
+  const knownAmounts = useRef(new Map<string, KnownAmounts>());
   const [ledgerSelection, setLedgerSelection] = useState<Set<string>>(new Set());
   const [ledgerCategory, setLedgerCategory] = useState("");
   const [ledgerRemember, setLedgerRemember] = useState(false);
@@ -335,11 +341,11 @@ function App() {
       void categoriesLoader.current?.switchScope(scopeId);
       void rulesLoader.current?.switchScope(scopeId);
       void taxLoader.current?.switchScope(scopeId);
-      setRegisterSearch("");
-      setRegisterCategoryFilter("");
+      setRegisterDraft(NO_FILTER);
       setLedgerSelection(new Set());
       setPendingCategories(new Map());
       savedCategories.current = new Map();
+      knownAmounts.current = new Map();
       setLedgerCategory("");
       setLedgerMessage("");
       void registerLoader.current?.switchScope(scopeId);
@@ -1026,31 +1032,39 @@ function App() {
   // Render-time guard: register rows are only shown for the scope they were loaded for.
   const visibleRegister: RegisterView = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "", filter: NO_FILTER };
   const registerMessage = serviceOnline ? registerStatus(visibleRegister) : "Connect to the local service to see transactions.";
-  const registerPages = pageCount(visibleRegister.data?.total ?? 0, REGISTER_PAGE_SIZE);
+  const registerPages = pageCount(visibleRegister.data?.total ?? 0, visibleRegister.data?.page_size ?? visibleRegister.filter.pageSize);
   const registerPageIds = visibleRegister.data?.items.map((item) => item.id) ?? [];
   const registerPageSelection = pageSelection(ledgerSelection, registerPageIds);
   const activeCategories = visibleCategories.filter((item) => item.is_active);
+  const registerFilterProblem = filterProblem(registerDraft);
+  const registerTotals = visibleRegister.data?.totals ?? [];
+  const selectedTotals = selectionTotals(ledgerSelection, knownAmounts.current);
 
-  // Typing in the search box filters as you type (after a short pause), like a spreadsheet filter.
+  // Filters apply as you type (after a short pause), like a spreadsheet filter; sorting and page size at once.
   useEffect(() => {
-    if (!scopeId || registerView.scopeId !== scopeId) return;
-    const filter = { search: registerSearch.trim(), category: registerCategoryFilter };
-    if (filter.search === registerView.filter.search.trim() && filter.category === registerView.filter.category) return;
+    if (!scopeId || registerView.scopeId !== scopeId || filterProblem(registerDraft)) return;
+    const applied = registerView.filter;
+    if (JSON.stringify(registerDraft) === JSON.stringify(applied)) return;
+    const rowsChange = (filter: RegisterFilter) => JSON.stringify({ ...filter, sort: "", dir: "", pageSize: 0 });
+    const filtersChanged = rowsChange(registerDraft) !== rowsChange(applied);
     const timer = window.setTimeout(() => {
-      setLedgerSelection(new Set());
-      void registerLoader.current?.setFilter(filter);
-    }, 300);
+      if (filtersChanged) setLedgerSelection(new Set());
+      void registerLoader.current?.setFilter(registerDraft);
+    }, filtersChanged ? 350 : 0);
     return () => window.clearTimeout(timer);
-  }, [registerSearch, registerCategoryFilter, scopeId, registerView]);
+  }, [registerDraft, scopeId, registerView]);
 
   const selectAllMatching = async () => {
     setLedgerBusy(true);
     setLedgerMessage("");
     try {
-      const result = await request<{ total: number; ids: string[]; categories: (string | null)[] }>(backendConfig, matchingIdsPath(scopeId, visibleRegister.filter));
-      result.ids.forEach((id, index) => savedCategories.current.set(id, result.categories[index] ?? ""));
-      setLedgerSelection(new Set(result.ids));
-      if (result.total > result.ids.length) setLedgerMessage(`Only the first ${result.ids.length} of ${result.total} matches were selected. Narrow the search to change the rest.`);
+      const result = await request<{ total: number; items: MatchItem[] }>(backendConfig, matchingIdsPath(scopeId, visibleRegister.filter));
+      for (const item of result.items) {
+        savedCategories.current.set(item.id, item.category_id ?? "");
+        knownAmounts.current.set(item.id, item);
+      }
+      setLedgerSelection(new Set(result.items.map((item) => item.id)));
+      if (result.total > result.items.length) setLedgerMessage(`Only the first ${result.items.length} of ${result.total} matches were selected. Narrow the search to change the rest.`);
     } catch (reason) {
       setLedgerMessage(`The matching transactions could not be selected: ${reason instanceof Error ? reason.message : "request failed"}`);
     } finally {
@@ -1552,19 +1566,42 @@ function App() {
               <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER</span><h2>Transaction register</h2></div>
               <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
             </div>
-            <p className="accounts-intro">Posted transactions, newest first, exactly as stored. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Changes are kept on screen until you click Save changes. Amounts, dates and tax stay as posted.</p>
+            <p className="accounts-intro">Posted transactions exactly as stored, newest first; click a column heading to sort by it, again to reverse. Filters apply as you type and the totals cover every match. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Changes are kept on screen until you click Save changes. Amounts, dates and tax stay as posted.</p>
             <div className="register-toolbar">
-              <input type="search" aria-label="Search descriptions" placeholder="Search descriptions, e.g. Khorak" value={registerSearch} onChange={(e) => setRegisterSearch(e.target.value)} disabled={!serviceOnline} />
-              <select aria-label="Show category" value={registerCategoryFilter} onChange={(e) => setRegisterCategoryFilter(e.target.value)} disabled={!serviceOnline}>
+              <input type="search" aria-label="Search descriptions" placeholder="Search descriptions or amounts, e.g. Khorak or 45.20" value={registerDraft.search} onChange={(e) => editDraft({ search: e.target.value })} disabled={!serviceOnline} />
+              <select aria-label="Show category" value={registerDraft.category} onChange={(e) => editDraft({ category: e.target.value })} disabled={!serviceOnline}>
                 <option value="">All categories</option>
                 <option value="none">Uncategorized only</option>
                 {visibleCategories.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_active ? "" : " (inactive)"}</option>)}
               </select>
-              <button className="subtle-button" onClick={() => void selectAllMatching()} disabled={!serviceOnline || ledgerBusy || visibleRegister.loading || !visibleRegister.data?.total}>Select all {visibleRegister.data?.total ?? 0} matching</button>
+              <select aria-label="Show account" value={registerDraft.account} onChange={(e) => editDraft({ account: e.target.value })} disabled={!serviceOnline}>
+                <option value="">All accounts</option>
+                {visibleAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_active ? "" : " (inactive)"}</option>)}
+              </select>
             </div>
+            <div className="register-toolbar register-filters">
+              <label>From<input type="date" aria-label="Register from date" value={registerDraft.dateFrom} onChange={(e) => editDraft({ dateFrom: e.target.value })} disabled={!serviceOnline} /></label>
+              <label>To<input type="date" aria-label="Register to date" value={registerDraft.dateTo} onChange={(e) => editDraft({ dateTo: e.target.value })} disabled={!serviceOnline} /></label>
+              <select aria-label="Money in or out" value={registerDraft.direction} onChange={(e) => editDraft({ direction: e.target.value as RegisterFilter["direction"] })} disabled={!serviceOnline}>
+                <option value="">Money in and out</option>
+                <option value="out">Money out only</option>
+                <option value="in">Money in only</option>
+              </select>
+              <label>Amount from<input inputMode="decimal" aria-label="Amount from" placeholder="0.00" value={registerDraft.amountMin} onChange={(e) => editDraft({ amountMin: e.target.value })} disabled={!serviceOnline} /></label>
+              <label>to<input inputMode="decimal" aria-label="Amount to" placeholder="any" value={registerDraft.amountMax} onChange={(e) => editDraft({ amountMax: e.target.value })} disabled={!serviceOnline} /></label>
+              <button className="subtle-button" onClick={() => setRegisterDraft({ ...NO_FILTER, sort: registerDraft.sort, dir: registerDraft.dir, pageSize: registerDraft.pageSize })} disabled={!isFiltered(registerDraft)}>Clear filters</button>
+            </div>
+            {registerFilterProblem && <div className="detail-empty register-error">{registerFilterProblem}</div>}
+            {!!visibleRegister.data?.total && (
+              <div className="register-totals">
+                <span>{isFiltered(visibleRegister.filter) ? "Showing" : "All"} <strong>{visibleRegister.data.total}</strong> transaction{visibleRegister.data.total === 1 ? "" : "s"} · {totalsText(registerTotals)}</span>
+                <button className="subtle-button" onClick={() => void selectAllMatching()} disabled={!serviceOnline || ledgerBusy || visibleRegister.loading}>Select all {visibleRegister.data.total} matching</button>
+              </div>
+            )}
             {ledgerSelection.size > 0 && (
               <div className="ledger-bulk-bar">
                 <strong>{selectionText(ledgerSelection.size, visibleRegister.data?.total ?? 0)}</strong>
+                <span className="selection-totals">{totalsText(selectedTotals)}</span>
                 <select aria-label="Category for selected transactions" value={ledgerCategory} onChange={(e) => setLedgerCategory(e.target.value)} disabled={ledgerBusy}>
                   <option value="">Uncategorized</option>
                   {activeCategories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -1592,7 +1629,14 @@ function App() {
                     <th scope="col" className="select-cell"><input type="checkbox" aria-label="Select all on this page" checked={registerPageSelection === "all"}
                       ref={(box) => { if (box) box.indeterminate = registerPageSelection === "some"; }}
                       onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, registerPageIds, e.target.checked))} disabled={ledgerBusy} /></th>
-                    {REGISTER_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}
+                    {REGISTER_COLUMNS.map((column, index) => {
+                      const key = SORTABLE_COLUMNS[index];
+                      if (!key) return <th key={column} scope="col">{column}</th>;
+                      const sorted = registerDraft.sort === key;
+                      return <th key={column} scope="col" aria-sort={sorted ? (registerDraft.dir === "asc" ? "ascending" : "descending") : "none"}>
+                        <button className="sort-button" title={`Sort by ${column}`} onClick={() => setRegisterDraft(sortedBy(registerDraft, key))}>{column}{sortIndicator(registerDraft, key)}</button>
+                      </th>;
+                    })}
                   </tr></thead>
                   <tbody>
                     {visibleRegister.data.items.map((item) => {
@@ -1614,7 +1658,7 @@ function App() {
                                   {activeCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
                                 </select>
                               </td>
-                            : <td key={index} className={index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}
+                            : <td key={index} className={index === 0 ? "date-cell" : index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}
                         </tr>
                       );
                     })}
@@ -1622,7 +1666,10 @@ function App() {
                 </table>
               </div>
             )}
-            <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
+            <div className="pagination-row"><span>Page {visibleRegister.page} of {registerPages} · {visibleRegister.data?.total ?? 0} transactions</span><div>
+              <select aria-label="Rows per page" value={registerDraft.pageSize} onChange={(e) => editDraft({ pageSize: Number(e.target.value) })} disabled={!serviceOnline}>
+                {PAGE_SIZES.map((size) => <option key={size} value={size}>{size.toLocaleString()} per page</option>)}
+              </select><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
             <div className="export-panel">
               <h3 className="transfer-heading">Export CSV</h3>
               <p className="accounts-intro">Saves the posted register as a CSV file: the same 12 columns in the same order, oldest first, one currency per file. Amounts are exact; a value that has not been established is left empty, never written as 0. The same selection always produces the same file, and its SHA-256 is shown so the copy can be checked.</p>

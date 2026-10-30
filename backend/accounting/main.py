@@ -43,7 +43,7 @@ from accounting.tax import (
     rename_tax_category,
 )
 from accounting.posting import PostingError, post_batch
-from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, list_transactions, matching_ids
+from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
 from accounting.ledger_categories import save_transaction_categories
 from accounting.reports import ReportError, category_summary, period_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
@@ -519,31 +519,48 @@ def process_import(scope_id: str, batch_id: str) -> dict:
         raise _http_error(exc, 409) from exc
 
 
+def register_query(
+    search: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None, max_length=100),
+    account: str | None = Query(default=None, max_length=100),
+    date_from: str | None = Query(default=None, max_length=10),
+    date_to: str | None = Query(default=None, max_length=10),
+    direction: str | None = Query(default=None, max_length=3),
+    amount_min: int | None = Query(default=None),
+    amount_max: int | None = Query(default=None),
+    sort: str = Query(default="date", max_length=20),
+    dir: str = Query(default="desc", max_length=4),
+) -> RegisterQuery:
+    return RegisterQuery(search, category, account, date_from, date_to, direction, amount_min, amount_max, sort, dir)
+
+
 @app.get("/scopes/{scope_id}/transactions")
 def get_register(
     scope_id: str,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE),
-    search: str | None = Query(default=None, max_length=200),
-    category: str | None = Query(default=None, max_length=100),
+    query: RegisterQuery = Depends(register_query),
 ) -> dict:
-    """12-column register of the scope's posted transactions, newest first, optionally filtered."""
+    """12-column register of the scope's posted transactions (newest first by default), filtered and sorted like a spreadsheet."""
     try:
         with _connection() as connection:
-            return list_transactions(connection, scope_id, page, page_size, search, category)
+            return list_transactions(connection, scope_id, page, page_size, query)
     except RegisterError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/scopes/{scope_id}/transactions/ids")
-def get_matching_ids(scope_id: str, search: str | None = Query(default=None, max_length=200),
-                     category: str | None = Query(default=None, max_length=100)) -> dict:
-    """Every transaction ID matching the register filters, so a change can cover all matches."""
+def get_matching_ids(scope_id: str, query: RegisterQuery = Depends(register_query)) -> dict:
+    """Every transaction matching the register filters, so a change can cover all matches and a selection can be totalled."""
     try:
         with _connection() as connection:
-            return matching_ids(connection, scope_id, search, category)
+            return matching_ids(connection, scope_id, query)
     except RegisterError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/scopes/{scope_id}/transactions/category")

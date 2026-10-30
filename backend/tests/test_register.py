@@ -49,7 +49,7 @@ def test_empty_register(api):
     client, _, _ = api
     response = register(client, PERSONAL)
     assert response.status_code == 200
-    assert response.json() == {"scope_id": PERSONAL, "columns": COLUMNS, "page": 1, "page_size": 50, "total": 0, "items": []}
+    assert response.json() == {"scope_id": PERSONAL, "columns": COLUMNS, "page": 1, "page_size": 50, "total": 0, "totals": [], "items": []}
 
 
 def test_posted_batch_appears_with_all_twelve_columns(api):
@@ -114,7 +114,7 @@ def test_pagination_is_stable_and_complete_with_equal_dates(api):
     assert [p["items"] for p in (register(client, PERSONAL, page=n, page_size=3).json() for n in (1, 2, 3))] == [p["items"] for p in pages[:3]]
 
 
-@pytest.mark.parametrize("params", [{"page": 0}, {"page": -1}, {"page_size": 0}, {"page_size": 201}, {"page_size": 100000},
+@pytest.mark.parametrize("params", [{"page": 0}, {"page": -1}, {"page_size": 0}, {"page_size": 1001}, {"page_size": 100000},
                                     {"page": "x"}, {"page_size": "1.5"}])
 def test_invalid_or_excessive_paging_is_rejected(api, params):
     client, _, _ = api

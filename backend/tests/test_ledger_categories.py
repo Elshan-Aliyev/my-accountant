@@ -76,7 +76,7 @@ def test_ids_lists_every_match_across_pages(api):
     client, db_path, _ = api
     ids = seed(db_path, PERSONAL, [(f"2026-02-{day:02d}", f"Khorak {day}", 100, None) for day in range(1, 29)] + ROWS[2:3])
     body = ids_of(client, PERSONAL, search="KHORAK").json()
-    assert body["total"] == 28 and sorted(body["ids"]) == sorted(ids[:28]) and body["categories"] == [None] * 28
+    assert body["total"] == 28 and sorted(i["id"] for i in body["items"]) == sorted(ids[:28]) and {i["category_id"] for i in body["items"]} == {None}
     assert register(client, PERSONAL, search="khorak", page_size=5).json()["total"] == 28
 
 
@@ -84,7 +84,7 @@ def test_setting_a_category_on_many_changes_only_that_column(api):
     client, db_path, _ = api
     ids = seed(db_path, PERSONAL, ROWS)
     groceries = category(client, PERSONAL, "Groceries").json()
-    matches = ids_of(client, PERSONAL, search="khorak").json()["ids"]
+    matches = [i["id"] for i in ids_of(client, PERSONAL, search="khorak").json()["items"]]
     before = ledger(db_path)
     result = set_category(client, PERSONAL, matches, groceries["id"]).json()
     assert result == {"changed": 2, "unchanged": 0, "rules_saved": 0}

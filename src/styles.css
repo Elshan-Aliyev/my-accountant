@@ -33,7 +33,7 @@ button { cursor: pointer; }
 .service-dot { width: 7px; height: 7px; border-radius: 50%; background: #c89c59; }
 .service-dot.online { background: #6ed497; box-shadow: 0 0 0 3px #315047; }
 .icon-button { margin-left: auto; color: #b8c9c0; border: 0; background: transparent; font-size: 16px; }
-.main-content { flex: 1; max-width: 1550px; margin: 0 auto; padding: 0 54px 28px; }
+.main-content { flex: 1; min-width: 0; max-width: 1550px; margin: 0 auto; padding: 0 54px 28px; }
 .topbar { min-height: 66px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; color: #728078; font-size: 11px; }
 .topbar .eyebrow { color: #89968f; }
 .breadcrumb { color: #27372f; margin-left: 7px; font-weight: 600; }
@@ -86,9 +86,9 @@ h1 { font: 700 30px 'Segoe UI', sans-serif; letter-spacing: -1px; margin-top: 8p
 .remember-category { display: flex; gap: 8px; align-items: center; font-size: 10px; color: #4e5d53; margin: 4px 0 8px; }
 .register-section { margin-top: 26px; background: white; border: 1px solid #e1e8e2; border-radius: 10px; padding: 20px 24px; }
 a.nav-item { text-decoration: none; }
-.register-scroll { overflow-x: auto; max-width: 100%; border: 1px solid #e1e8e2; border-radius: 6px; }
-.register-table { border-collapse: collapse; width: 100%; min-width: 1180px; font-size: 10px; }
-.register-table th { position: sticky; top: 0; background: #f4f7f5; color: #4e5d53; text-align: left; font-weight: 700; padding: 7px 8px; border-bottom: 1px solid #e1e8e2; white-space: nowrap; }
+.register-scroll { overflow: auto; max-width: 100%; max-height: 72vh; border: 1px solid #e1e8e2; border-radius: 6px; }
+.register-table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 1240px; font-size: 11.5px; }
+.register-table th { position: sticky; top: 0; z-index: 2; background: #f4f7f5; color: #4e5d53; text-align: left; font-weight: 700; padding: 7px 8px; border-bottom: 1px solid #e1e8e2; white-space: nowrap; }
 .register-table td { padding: 6px 8px; border-bottom: 1px solid #eef2ef; color: #26332b; vertical-align: top; }
 .register-table td.amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .register-error { color: #9b4f3f; }
@@ -245,3 +245,14 @@ a.nav-item { text-decoration: none; }
 .ledger-save-bar span { color: #6b5a2a; }
 .register-table tr.unsaved-row td { background: #fff7e0; }
 .register-table tr.unsaved-row .category-cell select { border-color: #ecd28f; background: white; font-weight: 700; }
+.register-table td.date-cell { white-space: nowrap; }
+.register-table .sort-button { all: unset; cursor: pointer; font-weight: 700; white-space: nowrap; }
+.register-table .sort-button:hover, .register-table .sort-button:focus-visible { color: #1f6b46; text-decoration: underline; }
+.register-filters label { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #4e5d53; }
+.register-filters input { padding: 6px 8px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 11px; }
+.register-filters input[inputmode="decimal"] { width: 80px; }
+.register-filters select { padding: 6px 8px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 11px; background: white; }
+.register-totals { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; margin: 0 0 10px; font-size: 11px; color: #4e5d53; font-variant-numeric: tabular-nums; }
+.ledger-bulk-bar .selection-totals { color: #4e5d53; font-variant-numeric: tabular-nums; }
+.pagination-row select { padding: 4px 6px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 10px; background: white; }
+.register-table td:nth-child(4) { min-width: 240px; }
