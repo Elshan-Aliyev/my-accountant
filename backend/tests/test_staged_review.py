@@ -317,3 +317,15 @@ def test_an_import_of_only_already_imported_files_says_so(api):
     assert finding["code"] == "only_duplicate_files"
     assert "already been imported" in finding["message"]
     assert validation(client, PERSONAL, first["id"])["counts"]["rows"] == 2  # the rows stay in the first import
+
+
+def test_history_shows_each_imports_rows_and_duplicate_files(api):
+    client, _, tmp_path = api
+    first = import_csv(api, PERSONAL, CLEAN, folder="history-folder")
+    target = tmp_path / "history-folder"
+    token = client.post(f"/scopes/{PERSONAL}/imports/preview", json={"selected_folder": str(target)}).json()["preview_token"]
+    batch = client.post(f"/scopes/{PERSONAL}/imports/scan", json={"selected_folder": str(target), "preview_token": token}).json()
+    again = client.post(f"/scopes/{PERSONAL}/imports/{batch['id']}/process").json()
+    history = {item["id"]: item for item in client.get(f"/scopes/{PERSONAL}/imports").json()}
+    assert (history[first["id"]]["record_count"], history[first["id"]]["duplicate_count"]) == (2, 0)
+    assert (history[again["id"]]["record_count"], history[again["id"]]["duplicate_count"], history[again["id"]]["file_count"]) == (0, 1, 1)

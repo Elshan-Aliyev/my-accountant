@@ -13,7 +13,7 @@ import { amountText, createTransferLoader, decisionRequest, gapText, legText, tr
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { REGISTER_COLUMNS, REGISTER_PAGE_SIZE, createRegisterLoader, pageCount, registerPath, registerStatus, toRegisterRow, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
-import { batchPanelPaths, createLatestGuard } from "./batchPanel";
+import { batchPanelPaths, createLatestGuard, historyCountText, historyStatus } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
@@ -43,6 +43,8 @@ type ImportBatch = {
   file_count: number;
   record_count: number;
   overlap_candidate_count?: number;
+  /** History list only: files of this import that had already been imported. */
+  duplicate_count?: number;
   counts: Record<string, number>;
   retryable_file_count?: number;
   files?: ImportFile[];
@@ -1304,15 +1306,15 @@ function App() {
                   <button className={`history-card ${activeBatch?.id === batch.id ? "selected" : ""}`} key={batch.id} onClick={() => void openBatch(batch.id)}>
                     <span className="history-symbol">▤</span>
                     <span className="history-main"><strong>{folderName(batch.selected_folder)}</strong><small>{batch.scope_name ?? scopes.find((scope) => scope.id === batch.scope_id)?.name ?? "Accounting scope"} · {new Date(batch.created_at).toLocaleString()}</small></span>
-                    <span className={`status-pill status-${batch.status}`}>{batch.status}</span>
-                    <span className="history-count">{batch.file_count} files</span>
+                    <span className={`status-pill ${historyStatus(batch).className}`}>{historyStatus(batch).label}</span>
+                    <span className="history-count">{historyCountText(batch)}</span>
                   </button>
                 ))}
               </div>
               <div className="detail-panel">
                 {activeBatch ? (
                   <>
-                    <div className="detail-heading"><div><span className="eyebrow">BATCH DETAILS</span><h3>{folderName(activeBatch.selected_folder)}</h3></div><span className={`status-pill status-${activeBatch.status}`}>{activeBatch.status}</span></div>
+                    <div className="detail-heading"><div><span className="eyebrow">BATCH DETAILS · {new Date(activeBatch.created_at).toLocaleString()}</span><h3>{folderName(activeBatch.selected_folder)}</h3></div><span className={`status-pill status-${activeBatch.status}`}>{activeBatch.status}</span></div>
                     <div className="summary-grid">
                       <div><strong>{activeBatch.file_count}</strong><span>Files scanned</span></div>
                       <div><strong>{(activeBatch.counts?.parsed ?? 0) + (activeBatch.counts?.review ?? 0)}</strong><span>Files processed</span></div>

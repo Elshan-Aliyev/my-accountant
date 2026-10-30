@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { batchPanelPaths, createLatestGuard } from "../../src/batchPanel.ts";
+import { batchPanelPaths, createLatestGuard, historyCountText, historyStatus } from "../../src/batchPanel.ts";
 
 test("only the newest batch-panel load may update the screen", () => {
   const guard = createLatestGuard();
@@ -25,4 +25,14 @@ test("opening a batch loads its readiness; paging and filtering do not re-run va
     documents: `${base}/documents`, records: `${base}/records?page=3&page_size=25&review_status=needs_review`,
     overlaps: `${base}/overlaps`, validation: null,
   });
+});
+
+test("history cards say when every file was already imported, and how many rows an import holds", () => {
+  const base = { status: "completed", file_count: 3, duplicate_count: 0, record_count: 160 };
+  assert.deepEqual(historyStatus(base), { label: "completed", className: "status-completed" });
+  assert.deepEqual(historyStatus({ ...base, duplicate_count: 3, record_count: 0 }), { label: "Already imported", className: "status-duplicate" });
+  assert.deepEqual(historyStatus({ ...base, status: "partial", duplicate_count: 1 }), { label: "partial", className: "status-partial" });
+  assert.equal(historyCountText(base), "3 files · 160 rows");
+  assert.equal(historyCountText({ ...base, file_count: 1, record_count: 1 }), "1 file · 1 row");
+  assert.equal(historyCountText({ ...base, record_count: undefined }), "3 files");
 });

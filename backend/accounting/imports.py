@@ -1092,7 +1092,7 @@ def list_overlap_candidates(connection: sqlite3.Connection, scope_id: str, batch
 
 def import_history(connection: sqlite3.Connection, scope_id: str) -> list[dict[str, Any]]:
     require_scope(connection, scope_id)
-    rows = connection.execute("SELECT b.id,b.scope_id,s.name AS scope_name,b.selected_folder,b.status,b.created_at,b.completed_at,COUNT(f.id) AS file_count,SUM(CASE WHEN f.status='parsed' THEN 1 ELSE 0 END) AS parsed_count,SUM(CASE WHEN f.status='review' THEN 1 ELSE 0 END) AS review_count,SUM(CASE WHEN f.status='duplicate' THEN 1 ELSE 0 END) AS duplicate_count,SUM(CASE WHEN f.status='rejected' THEN 1 ELSE 0 END) AS rejected_count FROM import_batches b JOIN accounting_scopes s ON s.id=b.scope_id LEFT JOIN import_batch_files f ON f.batch_id=b.id WHERE b.scope_id=? GROUP BY b.id ORDER BY b.created_at DESC", (scope_id,)).fetchall()
+    rows = connection.execute("SELECT b.id,b.scope_id,s.name AS scope_name,b.selected_folder,b.status,b.created_at,b.completed_at,COUNT(f.id) AS file_count,SUM(CASE WHEN f.status='parsed' THEN 1 ELSE 0 END) AS parsed_count,SUM(CASE WHEN f.status='review' THEN 1 ELSE 0 END) AS review_count,SUM(CASE WHEN f.status='duplicate' THEN 1 ELSE 0 END) AS duplicate_count,SUM(CASE WHEN f.status='rejected' THEN 1 ELSE 0 END) AS rejected_count,COALESCE(SUM(f.record_count),0) AS record_count FROM import_batches b JOIN accounting_scopes s ON s.id=b.scope_id LEFT JOIN import_batch_files f ON f.batch_id=b.id WHERE b.scope_id=? GROUP BY b.id ORDER BY b.created_at DESC", (scope_id,)).fetchall()
     return [dict(row) for row in rows]
 
 
