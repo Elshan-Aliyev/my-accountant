@@ -12,7 +12,7 @@ import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewP
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
-import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard, historyCountText, historyStatus } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
@@ -191,6 +191,7 @@ function App() {
   const [ledgerSelection, setLedgerSelection] = useState<Set<string>>(new Set());
   const [ledgerCategory, setLedgerCategory] = useState("");
   const [ledgerRemember, setLedgerRemember] = useState(false);
+  const [ledgerApplyAll, setLedgerApplyAll] = useState(false);
   // Category changes made in the register but not saved yet; saved categories of rows seen, to drop no-op changes.
   const [pendingCategories, setPendingCategories] = useState<Map<string, string>>(new Map());
   const savedCategories = useRef(new Map<string, string>());
@@ -1084,17 +1085,39 @@ function App() {
     setLedgerMessage("");
   };
 
+  /** Stage the category rules' suggestions for uncategorized posted transactions; nothing is written until Save. */
+  const applyRulesToUncategorized = async () => {
+    setLedgerBusy(true);
+    setLedgerMessage("");
+    try {
+      const result = await request<{ total: number; items: MatchItem[] }>(backendConfig, ruleMatchesPath(scopeId));
+      for (const item of result.items) {
+        savedCategories.current.set(item.id, "");
+        knownAmounts.current.set(item.id, item);
+      }
+      const keptOwn = result.items.filter((item) => pendingCategories.has(item.id)).length;
+      setPendingCategories((current) => stageMatches(current, result.items, savedCategories.current));
+      setLedgerMessage(ruleMatchesText(result.total, keptOwn));
+      if (result.total) editDraft({ category: "none" });
+    } catch (reason) {
+      setLedgerMessage(`The category rules could not be checked: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setLedgerBusy(false);
+    }
+  };
+
   const saveLedgerChanges = async () => {
     if (!pendingCategories.size) return;
     const scope = scopeId;
-    if (!(await ask(saveConfirmText(pendingCategories.size, ledgerRemember)))) return;
+    if (!(await ask(saveConfirmText(pendingCategories.size, ledgerRemember, ledgerApplyAll)))) return;
     setLedgerBusy(true);
     setLedgerMessage("");
     try {
       const result = await request<CategoryChangeResult>(backendConfig, categoryChangePath(scope),
-        { method: "POST", body: JSON.stringify(saveBody(pendingCategories, ledgerRemember)) });
+        { method: "POST", body: JSON.stringify(saveBody(pendingCategories, ledgerRemember, ledgerApplyAll)) });
       setLedgerMessage(saveResultText(result));
       setPendingCategories(new Map());
+      setLedgerApplyAll(false);
       setLedgerSelection(new Set());
       void registerLoader.current?.reload();
       void summaryLoader.current?.reload();
@@ -1578,6 +1601,7 @@ function App() {
                 <option value="">All accounts</option>
                 {visibleAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_active ? "" : " (inactive)"}</option>)}
               </select>
+              <button className="subtle-button" title="Find uncategorized transactions that your saved category rules cover, and fill them in for you to check and save" onClick={() => void applyRulesToUncategorized()} disabled={!serviceOnline || ledgerBusy}>Apply rules to uncategorized</button>
             </div>
             <div className="register-toolbar register-filters">
               <label>From<input type="date" aria-label="Register from date" value={registerDraft.dateFrom} onChange={(e) => editDraft({ dateFrom: e.target.value })} disabled={!serviceOnline} /></label>
@@ -1615,6 +1639,7 @@ function App() {
                 <strong>{unsavedText(pendingCategories.size)}</strong>
                 <span>Not saved yet. Changed rows are highlighted.</span>
                 <label className="checkbox-label"><input type="checkbox" checked={ledgerRemember} disabled={ledgerBusy} onChange={(e) => setLedgerRemember(e.target.checked)} /> Also use for future imports from these merchants</label>
+                <label className="checkbox-label"><input type="checkbox" checked={ledgerApplyAll} disabled={ledgerBusy} onChange={(e) => setLedgerApplyAll(e.target.checked)} /> Apply to all other uncategorized transactions from these merchants</label>
                 <button className="primary-button" onClick={() => void saveLedgerChanges()} disabled={ledgerBusy || !serviceOnline}>Save changes</button>
                 <button className="subtle-button" onClick={() => void leaveUnsaved(() => { setPendingCategories(new Map()); setLedgerMessage("Unsaved changes discarded."); })} disabled={ledgerBusy}>Discard changes</button>
               </div>

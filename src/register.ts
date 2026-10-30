@@ -40,7 +40,7 @@ export const NO_FILTER: RegisterFilter = {
   search: "", category: "", account: "", dateFrom: "", dateTo: "", direction: "", amountMin: "", amountMax: "", sort: "date", dir: "desc", pageSize: 50,
 };
 export type RegisterView = { scopeId: string; page: number; data: RegisterPage | null; loading: boolean; error: string; filter: RegisterFilter };
-export type CategoryChangeResult = { changed: number; unchanged: number; rules_saved: number };
+export type CategoryChangeResult = { changed: number; unchanged: number; rules_saved: number; also_applied?: number };
 
 export const REGISTER_PAGE_SIZE = 50;
 const AMOUNT_COLUMNS = new Set([5, 6, 7, 8, 9, 11]);
@@ -218,23 +218,51 @@ export function shownCategory(pending: PendingCategories, item: Pick<RegisterIte
   return pending.get(item.id) ?? item.category_id ?? "";
 }
 
-export function saveBody(pending: PendingCategories, remember: boolean) {
-  return { changes: [...pending].map(([id, category]) => ({ transaction_id: id, category_id: category || null })), remember };
+/** ``applyToUncategorized``: every other uncategorized posted transaction of the same merchants gets the same category. */
+export function saveBody(pending: PendingCategories, remember: boolean, applyToUncategorized: boolean) {
+  return {
+    changes: [...pending].map(([id, category]) => ({ transaction_id: id, category_id: category || null })), remember,
+    apply_to_uncategorized: applyToUncategorized,
+  };
+}
+
+export function ruleMatchesPath(scopeId: string): string {
+  return `/scopes/${encodeURIComponent(scopeId)}/transactions/rule-matches`;
+}
+
+/** Stage each rule match's category, except on rows the user has already changed themselves. */
+export function stageMatches(pending: PendingCategories, matches: Pick<MatchItem, "id" | "category_id">[], saved: ReadonlyMap<string, string>): Map<string, string> {
+  let next = new Map(pending);
+  for (const match of matches) {
+    if (!next.has(match.id)) next = stageCategory(next, [match.id], match.category_id ?? "", saved);
+  }
+  return next;
+}
+
+export function ruleMatchesText(count: number, keptOwn = 0): string {
+  if (!count) return "No uncategorized transactions match your category rules.";
+  const kept = keptOwn ? ` (${keptOwn} already had your own unsaved change)` : "";
+  return count === 1
+    ? `1 uncategorized transaction matches your category rules${kept}. It is highlighted; check it, then Save changes.`
+    : `${count} uncategorized transactions match your category rules${kept}. They are highlighted; check them, then Save changes.`;
 }
 
 export function unsavedText(count: number): string {
   return count ? `${count} unsaved change${count === 1 ? "" : "s"}` : "";
 }
 
-export function saveConfirmText(count: number, remember: boolean): string {
+export function saveConfirmText(count: number, remember: boolean, applyToUncategorized: boolean): string {
+  const others = applyToUncategorized ? " Every other uncategorized transaction from the same merchants will get the same category too." : "";
   const future = remember ? " Future imports from the same merchants will also get these categories." : "";
-  return `Save the category change${count === 1 ? "" : "s"} to ${postedTransactions(count)}? Amounts, dates and tax stay as posted.${future}`;
+  return `Save the category change${count === 1 ? "" : "s"} to ${postedTransactions(count)}? Amounts, dates and tax stay as posted.${others}${future}`;
 }
 
 export function saveResultText(result: CategoryChangeResult): string {
   const already = result.unchanged ? ` (${result.unchanged} already had their category)` : "";
+  const also = result.also_applied
+    ? ` Also set on ${result.also_applied} other uncategorized transaction${result.also_applied === 1 ? "" : "s"} from the same merchants.` : "";
   const rules = result.rules_saved ? ` Saved ${result.rules_saved} rule${result.rules_saved === 1 ? "" : "s"} for future imports.` : "";
-  return `Saved: ${transactions(result.changed)} changed${already}.${rules}`;
+  return `Saved: ${transactions(result.changed)} changed${already}.${also}${rules}`;
 }
 
 export type RegisterLoader = {

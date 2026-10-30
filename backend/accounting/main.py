@@ -44,7 +44,7 @@ from accounting.tax import (
 )
 from accounting.posting import PostingError, post_batch
 from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
-from accounting.ledger_categories import save_transaction_categories
+from accounting.ledger_categories import rule_matches, save_transaction_categories
 from accounting.reports import ReportError, category_summary, period_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
@@ -190,6 +190,7 @@ class TransactionCategorySave(BaseModel):
     model_config = ConfigDict(extra="forbid")
     changes: list[TransactionCategoryChange] = Field(min_length=1, max_length=MAX_MATCHING_IDS)
     remember: StrictBool = False
+    apply_to_uncategorized: StrictBool = False
 
 
 class RuleUpdate(BaseModel):
@@ -569,7 +570,17 @@ def save_transaction_category_changes(scope_id: str, request: TransactionCategor
     try:
         with _connection() as connection:
             changes = [(change.transaction_id, change.category_id) for change in request.changes]
-            return save_transaction_categories(connection, scope_id, changes, request.remember)
+            return save_transaction_categories(connection, scope_id, changes, request.remember, request.apply_to_uncategorized)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.get("/scopes/{scope_id}/transactions/rule-matches")
+def get_rule_matches(scope_id: str) -> dict:
+    """Uncategorized posted transactions that an active vendor rule covers, with the rule's category. Changes nothing."""
+    try:
+        with _connection() as connection:
+            return rule_matches(connection, scope_id)
     except CategoryError as exc:
         raise _category_error(exc) from exc
 

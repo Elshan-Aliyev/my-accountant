@@ -87,7 +87,7 @@ def test_setting_a_category_on_many_changes_only_that_column(api):
     matches = [i["id"] for i in ids_of(client, PERSONAL, search="khorak").json()["items"]]
     before = ledger(db_path)
     result = set_category(client, PERSONAL, matches, groceries["id"]).json()
-    assert result == {"changed": 2, "unchanged": 0, "rules_saved": 0}
+    assert result == {"changed": 2, "unchanged": 0, "rules_saved": 0, "also_applied": 0}
     after = ledger(db_path)
     columns = [d[0] for d in sqlite3.connect(db_path).execute("SELECT * FROM transactions").description]
     category_column, updated_column = columns.index("category_id"), columns.index("updated_at")
@@ -96,7 +96,7 @@ def test_setting_a_category_on_many_changes_only_that_column(api):
         assert changed <= {category_column, updated_column}
     assert categories_in_ledger(db_path) == {ROWS[0][1]: groceries["id"], ROWS[1][1]: groceries["id"], ROWS[2][1]: None, ROWS[3][1]: None}
     again = set_category(client, PERSONAL, [ids[0], ids[2]], groceries["id"]).json()
-    assert again == {"changed": 1, "unchanged": 1, "rules_saved": 0}
+    assert again == {"changed": 1, "unchanged": 1, "rules_saved": 0, "also_applied": 0}
 
 
 def test_one_save_can_hold_different_categories(api):
@@ -105,7 +105,7 @@ def test_one_save_can_hold_different_categories(api):
     groceries = category(client, PERSONAL, "Groceries").json()
     coffee = category(client, PERSONAL, "Restaurants & Coffee").json()
     result = save(client, PERSONAL, [(ids[0], groceries["id"]), (ids[2], coffee["id"]), (ids[3], None)]).json()
-    assert result == {"changed": 2, "unchanged": 1, "rules_saved": 0}
+    assert result == {"changed": 2, "unchanged": 1, "rules_saved": 0, "also_applied": 0}
     assert categories_in_ledger(db_path) == {ROWS[0][1]: groceries["id"], ROWS[1][1]: None, ROWS[2][1]: coffee["id"], ROWS[3][1]: None}
 
 
@@ -124,7 +124,7 @@ def test_remember_skips_a_merchant_given_different_categories(api):
     groceries = category(client, PERSONAL, "Groceries").json()
     coffee = category(client, PERSONAL, "Restaurants & Coffee").json()
     result = save(client, PERSONAL, [(ids[0], groceries["id"]), (ids[1], coffee["id"]), (ids[2], coffee["id"])], remember=True).json()
-    assert result == {"changed": 3, "unchanged": 0, "rules_saved": 1}
+    assert result == {"changed": 3, "unchanged": 0, "rules_saved": 1, "also_applied": 0}
     assert [(r["match_text"], r["category_id"]) for r in rules(client, PERSONAL)] == [("synthetic coffee house", coffee["id"])]
 
 
@@ -159,7 +159,7 @@ def test_remember_saves_one_rule_per_merchant(api):
     ids = seed(db_path, PERSONAL, ROWS)
     groceries = category(client, PERSONAL, "Groceries").json()
     result = set_category(client, PERSONAL, ids[:2], groceries["id"], remember=True).json()
-    assert result == {"changed": 2, "unchanged": 0, "rules_saved": 1}
+    assert result == {"changed": 2, "unchanged": 0, "rules_saved": 1, "also_applied": 0}
     assert [(r["match_text"], r["category_id"]) for r in rules(client, PERSONAL)] == [("khorak market", groceries["id"])]
 
 
@@ -168,7 +168,7 @@ def test_remember_never_saves_a_rule_for_uncategorized(api):
     ids = seed(db_path, PERSONAL, ROWS)
     groceries = category(client, PERSONAL, "Groceries").json()
     set_category(client, PERSONAL, ids[:1], groceries["id"])
-    assert set_category(client, PERSONAL, ids[:1], None, remember=True).json() == {"changed": 1, "unchanged": 0, "rules_saved": 0}
+    assert set_category(client, PERSONAL, ids[:1], None, remember=True).json() == {"changed": 1, "unchanged": 0, "rules_saved": 0, "also_applied": 0}
     assert rules(client, PERSONAL) == []
 
 
@@ -218,3 +218,51 @@ def test_unknown_category_filter_matches_nothing(api):
     client, db_path, _ = api
     seed(db_path, PERSONAL, ROWS)
     assert register(client, PERSONAL, category="no-such-id").json()["total"] == 0
+
+
+def test_apply_to_uncategorized_also_sets_other_uncategorized_rows_of_the_same_merchant(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS + [("2026-01-11", "Khorak Market #5 Toronto ON", 700, None)])
+    groceries = category(client, PERSONAL, "Groceries").json()
+    coffee = category(client, PERSONAL, "Restaurants & Coffee").json()
+    set_category(client, PERSONAL, ids[4:5], coffee["id"])  # already categorized: never touched
+    response = client.post(f"/scopes/{PERSONAL}/transactions/category", json={
+        "changes": [{"transaction_id": ids[0], "category_id": groceries["id"]}], "apply_to_uncategorized": True})
+    assert response.json() == {"changed": 1, "unchanged": 0, "rules_saved": 0, "also_applied": 1}
+    assert categories_in_ledger(db_path) == {ROWS[0][1]: groceries["id"], ROWS[1][1]: groceries["id"], ROWS[2][1]: None,
+                                             ROWS[3][1]: None, "Khorak Market #5 Toronto ON": coffee["id"]}
+    assert rules(client, PERSONAL) == []
+    assert len(audit(db_path, "transaction_category_changed")) == 3
+
+
+def test_apply_to_uncategorized_skips_merchants_given_different_categories(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS + [("2026-01-11", "Khorak Market #5 Toronto ON", 700, None)])
+    groceries = category(client, PERSONAL, "Groceries").json()
+    coffee = category(client, PERSONAL, "Restaurants & Coffee").json()
+    response = client.post(f"/scopes/{PERSONAL}/transactions/category", json={
+        "changes": [{"transaction_id": ids[0], "category_id": groceries["id"]}, {"transaction_id": ids[1], "category_id": coffee["id"]}],
+        "apply_to_uncategorized": True})
+    assert response.json()["also_applied"] == 0
+    assert categories_in_ledger(db_path)["Khorak Market #5 Toronto ON"] is None
+
+
+def test_rule_matches_lists_uncategorized_posted_rows_an_active_rule_covers(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    set_category(client, PERSONAL, ids[:1], groceries["id"], remember=True)  # rule "khorak market"
+    body = client.get(f"/scopes/{PERSONAL}/transactions/rule-matches").json()
+    assert body["total"] == 1
+    assert body["items"] == [{"id": ids[1], "category_id": groceries["id"], "currency": "CAD", "withdrawal_minor": 1800, "deposit_minor": None}]
+    assert client.get(f"/scopes/{BUSINESS}/transactions/rule-matches").json() == {"scope_id": BUSINESS, "total": 0, "items": []}
+    assert client.get("/scopes/nope/transactions/rule-matches").status_code == 404
+
+
+def test_rule_matches_ignore_stopped_rules_and_inactive_categories(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    set_category(client, PERSONAL, ids[:1], groceries["id"], remember=True)
+    client.post(f"/scopes/{PERSONAL}/categories/{groceries['id']}/deactivate")
+    assert client.get(f"/scopes/{PERSONAL}/transactions/rule-matches").json()["total"] == 0

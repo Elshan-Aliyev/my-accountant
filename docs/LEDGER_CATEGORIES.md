@@ -93,3 +93,34 @@ Tests:
   - sorting by withdrawal and reversing it;
   - selection totals;
   - 1,000 rows per page.
+
+## Applying a category to the other uncategorized transactions
+
+Rules only ever apply on their own to rows that have not been posted and to future imports. Posted transactions change only through a save in the register. These two actions do that:
+
+- **"Apply to all other uncategorized transactions from these merchants"** (checkbox on the Save bar):
+  - On Save, every other posted, **uncategorized** transaction of the same merchants (matched like a rule: exact description first, then merchant key) gets the category chosen for that merchant, in the same all-or-nothing save.
+  - Categorized transactions are never touched.
+  - A merchant given different categories in one save is skipped.
+  - Each extra change is audited like any other.
+  - The result says how many were also set (`also_applied`).
+  - The box clears after each save.
+  - API: `apply_to_uncategorized: true` on `POST /transactions/category`.
+- **"Apply rules to uncategorized"** (register toolbar), for rules saved earlier:
+  - It lists the posted, uncategorized transactions that an active rule with an active category covers (`GET /transactions/rule-matches`, which changes nothing).
+  - It puts them into the unsaved changes, highlighted, and switches the view to "Uncategorized only".
+  - A row you already changed yourself keeps your choice.
+  - Nothing is written until **Save changes**.
+
+Tests:
+- `backend/tests/test_ledger_categories.py`, covering:
+  - also-applied rows;
+  - skipped merchants;
+  - categorized rows left alone;
+  - rule matches, including stopped rules and inactive categories.
+- `tests/frontend/registerEdit.test.ts`
+- A UI check on the synthetic ledger:
+  - one row of a merchant set by hand with the box ticked set its 2 other uncategorized rows;
+  - the button staged 2 rule matches without writing anything;
+  - Save wrote them;
+  - the button then found nothing left.
