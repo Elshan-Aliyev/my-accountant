@@ -301,3 +301,19 @@ def test_review_routes_require_the_run_token(api):
     for headers in ({}, {"Authorization": "Bearer wrong"}):
         assert anonymous.patch(f"/scopes/{PERSONAL}/imports/records/{row['id']}/review", json={"excluded": True}, headers=headers).status_code == 401
         assert anonymous.get(f"/scopes/{PERSONAL}/imports/{batch['id']}/validation", headers=headers).status_code == 401
+
+
+def test_an_import_of_only_already_imported_files_says_so(api):
+    client, _, tmp_path = api
+    folder = "repeat-folder"
+    first = import_csv(api, PERSONAL, CLEAN, folder=folder)
+    target = tmp_path / folder
+    token = client.post(f"/scopes/{PERSONAL}/imports/preview", json={"selected_folder": str(target)}).json()["preview_token"]
+    batch = client.post(f"/scopes/{PERSONAL}/imports/scan", json={"selected_folder": str(target), "preview_token": token}).json()
+    again = client.post(f"/scopes/{PERSONAL}/imports/{batch['id']}/process").json()
+    result = validation(client, PERSONAL, again["id"])
+    assert result["ready"] is False and result["counts"]["rows"] == 0
+    [finding] = result["batch_findings"]
+    assert finding["code"] == "only_duplicate_files"
+    assert "already been imported" in finding["message"]
+    assert validation(client, PERSONAL, first["id"])["counts"]["rows"] == 2  # the rows stay in the first import

@@ -67,6 +67,8 @@ BATCH_FINDINGS = {
     "files_need_retry": "Some files in this import failed. Retry or review them first.",
     "files_not_processed": "Some files in this import have not been processed yet.",
     "no_rows_to_post": "There are no rows to post in this import.",
+    "only_duplicate_files": "Every file in this import had already been imported, so it adds no rows. Their rows are in the "
+                            "earlier import of the same files; open that one to review and post them.",
     "already_posted": "This import has been posted.",
 }
 ROW_LIMIT = 200
@@ -434,7 +436,7 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
     if file_states & {"discovered", "processing"}:
         batch_codes.append("files_not_processed")
     if counts["ready"] + counts["needs_attention"] == 0 and not posting:
-        batch_codes.append("no_rows_to_post")
+        batch_codes.append("only_duplicate_files" if file_states == {"duplicate"} else "no_rows_to_post")
     return {
         "batch_id": batch_id,
         "ready": not batch_codes and counts["needs_attention"] == 0,
