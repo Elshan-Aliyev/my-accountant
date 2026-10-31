@@ -14,7 +14,7 @@ import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type Perio
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
-import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
+import { applyCategoryChange, categoryLabel, coveredRulesText, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
@@ -597,6 +597,22 @@ function App() {
     if (entry.custom && !(await ask(`Remove your merchant “${entry.key}” from the list? Posted transactions are not changed.`))) return;
     void changeMerchantList({ method: "POST", path: "/entries/remove", body: { merchant: entry.key } },
       entry.custom ? `“${entry.key}” removed from the list.` : `“${entry.key}” is back to its built-in category (${entry.default_category}).`);
+  };
+
+  const stopCoveredRules = async (count: number) => {
+    if (!(await ask(`${coveredRulesText(count)}? Each of them gives the same category as a shorter rule, so no row changes category.`))) return;
+    const scope = scopeId;
+    setCategoryBusy(true);
+    setCategoryMessage("");
+    try {
+      const result = await request<{ stopped: number }>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules/stop-covered`, { method: "POST" });
+      setCategoryMessage(`${result.stopped} ${result.stopped === 1 ? "rule" : "rules"} stopped; the shorter rules still apply.`);
+      await rulesLoader.current?.load();
+    } catch (reason) {
+      setCategoryMessage(reason instanceof Error ? reason.message : "The rules could not be stopped.");
+    } finally {
+      setCategoryBusy(false);
+    }
   };
 
   const retireRule = async (rule: VendorRule) => {
@@ -1377,10 +1393,14 @@ function App() {
                 {activeCategoryOptions}
               </select></label>
               <button className="primary-button" onClick={() => void addRule()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add rule</button>
+              {(() => {
+                const covered = visibleRules.filter((rule) => rule.is_active && rule.covered_by).length;
+                return covered > 0 && <button className="subtle-button" onClick={() => void stopCoveredRules(covered)} disabled={!serviceOnline || categoryBusy}>{coveredRulesText(covered)}</button>;
+              })()}
             </div>
             <div className="account-list">
               {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
-                <div className={`account-row ${rule.prefix_only ? "rule-warning" : ""}`} key={rule.id}>
+                <div className={`account-row ${rule.prefix_only ? "rule-warning" : rule.covered_by ? "inactive" : ""}`} key={rule.id}>
                   {editingRule?.id === rule.id ? (
                     <input value={editingRule.text} maxLength={200} aria-label={`Merchant name for rule ${rule.match_text}`} autoFocus
                       onChange={(event) => setEditingRule({ ...editingRule, text: event.target.value })}

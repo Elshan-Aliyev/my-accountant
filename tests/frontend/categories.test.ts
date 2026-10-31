@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "../../src/categories.ts";
+import { applyCategoryChange, categoryLabel, coveredRulesText, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "../../src/categories.ts";
 import { buildReviewPatch, rememberWanted, reviewFormFrom, type ReviewedRecord } from "../../src/staging.ts";
 
 function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
@@ -92,4 +92,12 @@ test("a typed merchant name needs at least three letters", () => {
   assert.equal(validateMerchantText("  Tabriz Catering "), null);
   assert.equal(validateMerchantText("7-Eleven"), null);
   for (const bad of ["", "ab", "  ", "12345", "a1-b2"]) assert.match(validateMerchantText(bad) ?? "", /at least 3 letters/);
+});
+
+test("a rule a shorter rule already covers says it is not needed", () => {
+  const rule: VendorRule = { id: "v1", scope_id: "s", match_text: "aliexpress toronto", match_kind: "merchant", category_id: "c1", category_name: "Shopping",
+    category_active: true, is_active: true, pending_matches: 0, covered_by: "aliexpress", updated_at: "" };
+  assert.equal(ruleSummary(rule), "Not needed: “aliexpress” already gives Shopping to these descriptions.");
+  assert.equal(coveredRulesText(3), "Stop 3 rules a shorter rule already covers");
+  assert.equal(coveredRulesText(1), "Stop 1 rule a shorter rule already covers");
 });

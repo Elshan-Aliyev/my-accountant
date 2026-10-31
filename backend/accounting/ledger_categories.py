@@ -21,7 +21,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from accounting.categories import CategoryError, _audit, active_rules, match_key, merchant_key, require_active_category, rule_for, save_rule
+from accounting.categories import CategoryError, _audit, active_rules, match_key, merchant_key, remember_rule, require_active_category, rule_for
 
 TRANSACTION_NOT_FOUND = "Transaction not found"
 SCOPE_NOT_FOUND = "Scope not found"
@@ -80,14 +80,15 @@ def save_transaction_categories(connection: sqlite3.Connection, scope_id: str, c
                                "WHERE id = ? AND scope_id = ?", (category_id, tx_id, scope_id))
             _audit(connection, "transaction_category_changed", "transaction", tx_id,
                    {"scope_id": scope_id, "category_id": category_id}, before={"category_id": before})
+        saved = 0
         if remember:
             for key, category_id in merchants.items():
-                save_rule(connection, scope_id, key, category_id)
+                saved += remember_rule(connection, scope_id, key, category_id) is not None
         connection.commit()
     except BaseException:
         connection.rollback()
         raise
-    return {"changed": len(changing), "unchanged": len(ids) - len(changing), "rules_saved": len(merchants) if remember else 0,
+    return {"changed": len(changing), "unchanged": len(ids) - len(changing), "rules_saved": saved,
             "also_applied": len(also)}
 
 

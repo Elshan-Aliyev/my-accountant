@@ -31,6 +31,7 @@ from accounting.categories import (
     list_categories,
     list_rules,
     rename_category,
+    stop_covered_rules,
     update_rule,
 )
 from accounting.db import connect, migrate
@@ -826,6 +827,16 @@ def repoint_vendor_rule(scope_id: str, rule_id: str, request: RuleUpdate) -> dic
     try:
         with _connection() as connection:
             return update_rule(connection, scope_id, rule_id, request.category_id, request.match_text)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/vendor-rules/stop-covered")
+def stop_covered_vendor_rules(scope_id: str) -> dict:
+    """Stop rules a shorter rule already covers with the same category; nothing gets a different category."""
+    try:
+        with _connection() as connection:
+            return stop_covered_rules(connection, scope_id)
     except CategoryError as exc:
         raise _category_error(exc) from exc
 

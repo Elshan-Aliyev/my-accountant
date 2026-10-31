@@ -21,7 +21,7 @@ from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.db import account_number_sql
-from accounting.categories import CategoryError, merchant_key, require_active_category, rule_for, save_rule
+from accounting.categories import CategoryError, merchant_key, remember_rule, require_active_category, rule_for
 from accounting.merchant_list import CategoryContext, category_context
 from accounting.tax import TaxCategoryError, calculate, explain, require_active_tax_category
 from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
@@ -577,7 +577,7 @@ def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, 
                     "category_id": proposed["category_id"], "tax_category_id": proposed["tax_category_id"], "status": values[-1], "overlap_confirmed": proposed["overlap_confirmed"],
                     "cross_scope_confirmed": proposed["cross_scope_confirmed"]})
         if remember:
-            save_rule(connection, scope_id, rule_key, proposed["category_id"])
+            remember_rule(connection, scope_id, rule_key, proposed["category_id"])
         connection.commit()
     except BaseException:
         connection.rollback()

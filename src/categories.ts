@@ -16,6 +16,8 @@ export type VendorRule = {
   pending_matches: number;
   /** The key is only a bank's transaction-type code (e.g. "c-idp"), saved before those were recognised: it names no merchant. */
   prefix_only?: boolean;
+  /** A shorter active rule that already gives these descriptions the same category: this rule is not needed. */
+  covered_by?: string | null;
   updated_at: string;
 };
 /** A row's effective category: its own choice ("user"), a vendor rule ("rule"), the built-in merchant list ("builtin"), or none. */
@@ -70,9 +72,14 @@ export function ruleSummary(rule: VendorRule): string {
     return `“${rule.match_text}” is only the bank's card-purchase code, not a merchant: this rule no longer matches anything. `
       + "Edit it to the merchant's name, or stop it.";
   }
+  if (rule.covered_by && rule.category_active) return `Not needed: “${rule.covered_by}” already gives ${rule.category_name} to these descriptions.`;
   const match = rule.match_kind === "merchant" ? `Descriptions starting with “${rule.match_text}”` : `Exactly “${rule.match_text}”`;
   if (!rule.category_active) return `${match} → ${rule.category_name} (category inactive: rule not applied)`;
   return `${match} → ${rule.category_name} · ${rule.pending_matches} unposted ${rule.pending_matches === 1 ? "row" : "rows"}`;
+}
+
+export function coveredRulesText(count: number): string {
+  return `Stop ${count} ${count === 1 ? "rule" : "rules"} a shorter rule already covers`;
 }
 
 const sortKey = (category: Category) => `${category.is_active ? 0 : 1}\u0000${category.name.toLowerCase()}`;

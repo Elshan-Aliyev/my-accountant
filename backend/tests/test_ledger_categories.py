@@ -266,3 +266,13 @@ def test_rule_matches_ignore_stopped_rules_and_inactive_categories(api):
     set_category(client, PERSONAL, ids[:1], groceries["id"], remember=True)
     client.post(f"/scopes/{PERSONAL}/categories/{groceries['id']}/deactivate")
     assert client.get(f"/scopes/{PERSONAL}/transactions/rule-matches").json()["total"] == 0
+
+
+def test_remember_does_not_add_a_rule_a_shorter_one_already_covers(api):
+    client, db_path, _ = api
+    ids = seed(db_path, PERSONAL, ROWS)
+    groceries = category(client, PERSONAL, "Groceries").json()
+    assert client.post(f"/scopes/{PERSONAL}/vendor-rules", json={"match_text": "khorak", "category_id": groceries["id"]}).status_code == 201
+    result = set_category(client, PERSONAL, ids[:2], groceries["id"], remember=True).json()
+    assert result["rules_saved"] == 0
+    assert [r["match_text"] for r in rules(client, PERSONAL)] == ["khorak"]

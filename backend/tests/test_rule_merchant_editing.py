@@ -242,3 +242,43 @@ def test_migration_12_adds_an_empty_entries_table(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute("INSERT INTO merchant_list_entries(scope_id, merchant_key, category_id, match) VALUES ('nope', 'abc', 'x', 'prefix')")
     connection.close()
+
+
+# --- rules covered by a shorter rule --------------------------------------------------------------------------------
+
+TOWN = HEADER + ("2026-03-06,SYNTHETIC SHOPPER TORONTO,TEST-ED,15.00,\n"
+                 "2026-03-07,SYNTHETIC SHOPPER MARKHAM,TEST-ED,25.00,\n")
+
+
+def test_remembering_does_not_add_a_rule_a_shorter_one_already_covers(api):
+    client, _, _ = api
+    batch = import_csv(api, PERSONAL, TOWN)
+    shopping = category(client, PERSONAL, "Shopping").json()
+    gifts = category(client, PERSONAL, "Gifts").json()
+    add_rule(client, PERSONAL, "synthetic shopper", shopping["id"])
+    toronto, markham = records(client, PERSONAL, batch["id"])
+    from test_staged_review import review
+    review(client, PERSONAL, toronto["id"], {"category_id": shopping["id"], "remember_category": True})
+    assert [r["match_text"] for r in rules(client, PERSONAL)] == ["synthetic shopper"]
+    review(client, PERSONAL, markham["id"], {"category_id": gifts["id"], "remember_category": True})  # a real exception
+    assert sorted(r["match_text"] for r in rules(client, PERSONAL)) == ["synthetic shopper", "synthetic shopper markham"]
+
+
+def test_rules_a_shorter_rule_covers_are_flagged_and_can_be_stopped_together(api):
+    client, db_path, _ = api
+    shopping = category(client, PERSONAL, "Shopping").json()
+    gifts = category(client, PERSONAL, "Gifts").json()
+    connection = sqlite3.connect(db_path)  # rules learned before a shorter rule covered them
+    for rule_id, key, category_id in (("r1", "synthetic shopper", shopping["id"]), ("r2", "synthetic shopper toronto", shopping["id"]),
+                                      ("r3", "synthetic shopper markham", gifts["id"]), ("r4", "synthetic shopper toronto east", shopping["id"])):
+        connection.execute("INSERT INTO vendor_rules(id, scope_id, match_key, category_id) VALUES (?, ?, ?, ?)", (rule_id, PERSONAL, key, category_id))
+    connection.commit()
+    connection.close()
+    covered = {r["id"]: r["covered_by"] for r in rules(client, PERSONAL)}
+    assert covered == {"r1": None, "r2": "synthetic shopper", "r3": None, "r4": "synthetic shopper toronto"}
+    stopped = client.post(f"/scopes/{PERSONAL}/vendor-rules/stop-covered")
+    assert stopped.status_code == 200 and stopped.json() == {"stopped": 2}
+    assert sorted(r["id"] for r in rules(client, PERSONAL) if r["is_active"]) == ["r1", "r3"]
+    assert len(audit_payloads(db_path, "vendor_rule_deactivated")) == 2
+    assert client.post(f"/scopes/{PERSONAL}/vendor-rules/stop-covered").json() == {"stopped": 0}
+    assert client.post("/scopes/no-such-scope/vendor-rules/stop-covered").status_code == 404

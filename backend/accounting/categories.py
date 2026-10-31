@@ -249,12 +249,29 @@ def active_rules(connection: sqlite3.Connection, scope_id: str) -> dict[str, dic
                 (scope_id,))}
 
 
-def _rule_payload(row: sqlite3.Row, pending_matches: int = 0) -> dict[str, Any]:
+def covering_rule(rules: dict[str, dict[str, Any]], key: str) -> dict[str, Any] | None:
+    """The active rule on the longest *shorter* leading words of ``key`` (what would match without a rule on ``key``)."""
+    tokens = key.split(" ")
+    for size in range(len(tokens) - 1, 0, -1):
+        shorter = " ".join(tokens[:size])
+        if shorter in rules and not is_prefix_only(shorter):
+            return rules[shorter] | {"match": shorter}
+    return None
+
+
+def _covered_by(rules: dict[str, dict[str, Any]], key: str, category_id: str) -> str | None:
+    """The shorter rule that already gives ``key`` the same category, making a rule on ``key`` unnecessary."""
+    cover = covering_rule(rules, key)
+    return cover["match"] if cover and cover["category_id"] == category_id else None
+
+
+def _rule_payload(row: sqlite3.Row, pending_matches: int = 0, covered_by: str | None = None) -> dict[str, Any]:
     key = row["match_key"]
     return {"id": row["id"], "scope_id": row["scope_id"], "match_text": key,
             "match_kind": "merchant" if merchant_key(key) == key else "exact", "category_id": row["category_id"],
             "category_name": row["name"], "category_active": bool(row["category_active"]), "is_active": bool(row["is_active"]),
-            "pending_matches": pending_matches, "prefix_only": is_prefix_only(key), "updated_at": row["updated_at"]}
+            "pending_matches": pending_matches, "prefix_only": is_prefix_only(key), "covered_by": covered_by,
+            "updated_at": row["updated_at"]}
 
 
 def _pending_matches(connection: sqlite3.Connection, scope_id: str) -> dict[str, int]:
@@ -280,8 +297,30 @@ _RULES = ("SELECT r.*, c.name, c.is_active AS category_active FROM vendor_rules 
 def list_rules(connection: sqlite3.Connection, scope_id: str) -> list[dict[str, Any]]:
     _require_scope(connection, scope_id, RULE_NOT_FOUND)
     counts = _pending_matches(connection, scope_id)
-    return [_rule_payload(row, counts.get(row["id"], 0))
+    rules = active_rules(connection, scope_id)
+    return [_rule_payload(row, counts.get(row["id"], 0),
+                          _covered_by(rules, row["match_key"], row["category_id"]) if row["is_active"] else None)
             for row in connection.execute(_RULES + "WHERE r.scope_id = ? ORDER BY r.is_active DESC, r.match_key", (scope_id,))]
+
+
+def remember_rule(connection: sqlite3.Connection, scope_id: str, key: str, category_id: str) -> str | None:
+    """Learn a rule from a categorized row inside the caller's transaction, unless a shorter rule already gives the
+    same category ("aliexpress" makes "aliexpress toronto" unnecessary). Returns the rule ID, or None when not needed."""
+    rules = active_rules(connection, scope_id)
+    if key not in rules and _covered_by(rules, key, category_id):
+        return None
+    return save_rule(connection, scope_id, key, category_id)
+
+
+def stop_covered_rules(connection: sqlite3.Connection, scope_id: str) -> dict[str, int]:
+    """Stop every active rule a shorter rule already covers with the same category. Matching is unchanged: each
+    stopped rule's rows fall to a shorter rule with the same category."""
+    _require_scope(connection, scope_id, RULE_NOT_FOUND)
+    rules = active_rules(connection, scope_id)
+    covered = [rule["rule_id"] for key, rule in rules.items() if _covered_by(rules, key, rule["category_id"])]
+    if covered:
+        _write(connection, lambda: [_stop_rule(connection, scope_id, rule_id) for rule_id in covered])
+    return {"stopped": len(covered)}
 
 
 def save_rule(connection: sqlite3.Connection, scope_id: str, key: str, category_id: str) -> str:

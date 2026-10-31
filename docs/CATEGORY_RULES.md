@@ -113,3 +113,10 @@ The built-in merchant list uses the same key, so it now also recognises these li
 They are not deactivated automatically.
 
 Tests: `backend/tests/test_category_library.py` (prefix keys, prefix-only rules and an imported C-IDP statement) and `tests/frontend/categories.test.ts`.
+
+## Rules a shorter rule already covers
+
+Because rules match leading words, a rule such as `aliexpress toronto` is not needed when `aliexpress` exists with the same category. Rules learned before leading-word matching can be like this.
+
+- **Learning** (`categories.remember_rule`, used by row review and by posted-transaction saves): no new rule is saved when a shorter active rule already gives the same category. A shorter rule with a *different* category does not block it: the longer rule is then a real exception and is saved.
+- **Settings:** each such rule reads "Not needed: “aliexpress” already gives … to these descriptions." and is dimmed. The button "Stop N rules a shorter rule already covers" (`POST /scopes/{scope}/vendor-rules/stop-covered`, returns `{"stopped": n}`) stops them all at once. No row changes category, since each falls to a shorter rule with the same category. Each stop is audited as `vendor_rule_deactivated`.
