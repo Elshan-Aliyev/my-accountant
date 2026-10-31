@@ -43,14 +43,19 @@ Words of the name are never removed: `PURCHASE INTEREST` stays as it is. If noth
 
 **Matching** (`categories.rule_for`):
 1. the exact normalized description, so rules saved before this change behave as before;
-2. then the merchant key.
+2. then the merchant key;
+3. then the longest leading words of the merchant key. A rule `tabriz` covers `tabriz catering`, but never `tabrizi`: whole words only. A rule that is only a bank code (`c-idp`) is never matched this way.
 
 As a result, an older rule whose text has no store number now also matches the same merchant's other branches. A row's own category always wins. The row payload's `category.rule_match` names the key that matched.
 
 **Managing rules** (Settings → Categories and rules):
-- each rule shows what it matches ("Any description from …" or "Exactly …") and how many unposted, included rows currently take their category from it;
-- the category can be changed: `PATCH /scopes/{scope}/vendor-rules/{id}`, active categories of the same scope only;
+- each rule shows what it matches ("Descriptions starting with …" or "Exactly …") and how many unposted, included rows currently take their category from it;
+- **Add rule:** type a merchant name and choose a category. `POST /scopes/{scope}/vendor-rules` with `{"match_text", "category_id"}`. The text is reduced to a merchant key (`categories.typed_key`): the bank's card code and store numbers are dropped, and at least 3 letters must remain (422 otherwise). A second active rule with the same key is refused (409).
+- **Edit name:** `PATCH /scopes/{scope}/vendor-rules/{id}` with `{"match_text"}`, optionally with `category_id`. A rule's key never changes in place (a database trigger forbids it). New text stops the old rule (`vendor_rule_deactivated`) and saves a new one, which is returned with its new ID, in one transaction. Unchanged text changes nothing.
+- the category can be changed: the same `PATCH` with `{"category_id"}`, active categories of the same scope only;
 - "Stop applying" works as before.
+
+Audit events for typed rules hold IDs and categories only, never the typed text.
 
 Changing a rule affects only unposted rows. Posted transactions are never changed.
 

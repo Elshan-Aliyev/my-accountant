@@ -41,6 +41,17 @@ Migration 11 adds two tables, both starting empty, so the list is off everywhere
 
 Both changes are audited: `merchant_list_changed` (scope, enabled, list version) and `merchant_list_entry_changed` (scope, entry key, excluded). Entry keys are public merchant names, not user data.
 
+## Your changes to the list (migration 12)
+
+`merchant_list_entries(scope_id, merchant_key, category_id, match)`, starting empty. A row whose key is a built-in entry gives that merchant another active category of the scope. Any other row is a merchant the user added: a prefix entry naming a category directly. Both follow the list's rules: they apply only while the list is on, to money-out rows, after the user's own choices and vendor rules, and only while their category is active.
+
+- `PUT /scopes/{scope}/merchant-list/entries` with `{"merchant", "category_id"}` saves one. The name is reduced like a typed rule (`categories.typed_key`, 422 without 3 letters). Choosing a built-in merchant's own category again removes the change.
+- `POST /scopes/{scope}/merchant-list/entries/remove` with `{"merchant"}` drops an added merchant or resets a built-in one (404 when there is no change of yours).
+
+Both return the list state. Audited as `merchant_list_entry_saved` / `merchant_list_entry_removed` with `custom` and the category. The key is recorded only for built-in merchants; a typed merchant name is never written to the audit log.
+
+Each entry in the list state also carries `default_category` (the built-in category, or null), `category_id` (your choice, or null) and `custom`. The user's own merchants come first.
+
 ## API
 
 | Method and path | Purpose |
@@ -55,7 +66,8 @@ Settings → Categories and rules has a **Built-in merchant list** section with:
 - an on/off checkbox for the scope;
 - a one-line summary (rows categorized by the list, merchants switched off, merchants without a category);
 - a search by merchant or category;
-- per-entry "Switch off" / "Use again".
+- "Add a merchant": a name and a category;
+- per entry: a category dropdown, "Reset" (built-in merchant with your category) or "Remove" (your merchant), and "Switch off" / "Use again" for built-in merchants.
 
 In row review, the category's empty option reads "Built-in list (esso): Fuel".
 

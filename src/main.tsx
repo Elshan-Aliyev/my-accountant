@@ -6,7 +6,7 @@ import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, errorDetailMessage, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
 import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./settings";
-import { filterEntries, merchantListSummary, type MerchantEntry, type MerchantListState } from "./merchantList";
+import { entryDetail, filterEntries, merchantListSummary, type MerchantEntry, type MerchantListState } from "./merchantList";
 import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, parserWarningText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
@@ -14,7 +14,7 @@ import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type Perio
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { batchPanelPaths, createLatestGuard, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
-import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "./categories";
+import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
@@ -243,6 +243,10 @@ function App() {
   // The built-in merchant list as the selected scope uses it (loaded while Settings → Categories is open).
   const [merchantList, setMerchantList] = useState<{ scopeId: string; data: MerchantListState | null; error: string }>({ scopeId: "", data: null, error: "" });
   const [merchantQuery, setMerchantQuery] = useState("");
+  // Typed in Settings: a new rule, a rule's new merchant name, a merchant added to the list.
+  const [newRule, setNewRule] = useState({ text: "", categoryId: "" });
+  const [editingRule, setEditingRule] = useState<{ id: string; text: string } | null>(null);
+  const [newMerchant, setNewMerchant] = useState({ text: "", categoryId: "" });
   const [rememberCategory, setRememberCategory] = useState(true);
   const [taxCategories, setTaxCategories] = useState<HistoryView<TaxCategory>>({ scopeId: "", items: [], loading: false });
   const [newTax, setNewTax] = useState<{ name: string; treatment: TaxTreatment; rate: string }>({ name: "", treatment: "included", rate: "" });
@@ -501,47 +505,99 @@ function App() {
     }
   };
 
-  const changeRuleCategory = async (rule: VendorRule, categoryId: string) => {
-    if (!categoryId || categoryId === rule.category_id) return;
+  /** Create or change a vendor rule; true when it was saved. */
+  const writeRule = async (path: string, method: "POST" | "PATCH", body: object, done: string) => {
     const scope = scopeId;
     setCategoryBusy(true);
     setCategoryMessage("");
     try {
-      await request<VendorRule>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules/${encodeURIComponent(rule.id)}`, { method: "PATCH", body: JSON.stringify({ category_id: categoryId }) });
-      setCategoryMessage("Rule changed. Unposted rows that use it now get the new category; posted transactions are not changed.");
+      await request<VendorRule>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules${path}`, { method, body: JSON.stringify(body) });
+      setCategoryMessage(done);
       await rulesLoader.current?.load();
       if (activeBatch) void refreshShownRows();
+      void loadMerchantList(scope); // a rule comes before the list, so the list's counts may change
+      return true;
     } catch (reason) {
-      setCategoryMessage(reason instanceof Error ? reason.message : "The rule could not be changed.");
+      setCategoryMessage(reason instanceof Error ? reason.message : "The rule could not be saved.");
+      return false;
     } finally {
       setCategoryBusy(false);
     }
   };
 
-  const changeMerchantList = async (body: { enabled: boolean } | { merchant_key: string; excluded: boolean }, done: string) => {
+  const changeRuleCategory = (rule: VendorRule, categoryId: string) => {
+    if (!categoryId || categoryId === rule.category_id) return;
+    void writeRule(`/${encodeURIComponent(rule.id)}`, "PATCH", { category_id: categoryId },
+      "Rule changed. Unposted rows that use it now get the new category; posted transactions are not changed.");
+  };
+
+  const addRule = async () => {
+    const problem = validateMerchantText(newRule.text) ?? (newRule.categoryId ? null : "Choose a category for the rule.");
+    if (problem) return setCategoryMessage(problem);
+    if (await writeRule("", "POST", { match_text: newRule.text, category_id: newRule.categoryId },
+      "Rule added. Unposted rows whose merchant starts with it now get its category. Posted transactions are not changed: use Apply rules to uncategorized in Transactions.")) {
+      setNewRule({ text: "", categoryId: newRule.categoryId });
+    }
+  };
+
+  const saveRuleText = async (rule: VendorRule) => {
+    if (!editingRule) return;
+    const problem = validateMerchantText(editingRule.text);
+    if (problem) return setCategoryMessage(problem);
+    if (await writeRule(`/${encodeURIComponent(rule.id)}`, "PATCH", { match_text: editingRule.text },
+      "Rule changed. The old rule is stopped and kept in history; unposted rows follow the new one.")) setEditingRule(null);
+  };
+
+  type MerchantChange = { method: "PATCH" | "PUT" | "POST"; path: "" | "/entry" | "/entries" | "/entries/remove"; body: object };
+  const changeMerchantList = async ({ method, path, body }: MerchantChange, done: string) => {
     const scope = scopeId;
-    const path = `/scopes/${encodeURIComponent(scope)}/merchant-list${"enabled" in body ? "" : "/entry"}`;
     setCategoryBusy(true);
     setCategoryMessage("");
     try {
-      const data = await request<MerchantListState>(backendConfig, path, { method: "PATCH", body: JSON.stringify(body) });
+      const data = await request<MerchantListState>(backendConfig, `/scopes/${encodeURIComponent(scope)}/merchant-list${path}`, { method, body: JSON.stringify(body) });
       if (shown.current.scope !== scope) return;
       setMerchantList({ scopeId: scope, data, error: "" });
       setCategoryMessage(done);
       if (activeBatch) void refreshShownRows();
+      return true;
     } catch (reason) {
       setCategoryMessage(reason instanceof Error ? reason.message : "The merchant list could not be changed.");
+      return false;
     } finally {
       setCategoryBusy(false);
     }
   };
 
-  const toggleMerchantList = (enabled: boolean) => changeMerchantList({ enabled }, enabled
+  const toggleMerchantList = (enabled: boolean) => changeMerchantList({ method: "PATCH", path: "", body: { enabled } }, enabled
     ? "Built-in merchant list on. Money-out rows from listed merchants get a category unless you chose one or have a rule for them."
     : "Built-in merchant list off. Rows categorized only by the list are uncategorized again; posted transactions are not changed.");
 
-  const toggleMerchantEntry = (entry: MerchantEntry) => changeMerchantList({ merchant_key: entry.key, excluded: !entry.excluded },
+  const toggleMerchantEntry = (entry: MerchantEntry) => changeMerchantList({ method: "PATCH", path: "/entry", body: { merchant_key: entry.key, excluded: !entry.excluded } },
     entry.excluded ? `“${entry.key}” is used again.` : `“${entry.key}” is switched off in this scope.`);
+
+  const addMerchant = async () => {
+    const problem = validateMerchantText(newMerchant.text) ?? (newMerchant.categoryId ? null : "Choose a category for the merchant.");
+    if (problem) return setCategoryMessage(problem);
+    const listOn = merchantList.scopeId === scopeId && merchantList.data?.enabled;
+    if (await changeMerchantList({ method: "PUT", path: "/entries", body: { merchant: newMerchant.text, category_id: newMerchant.categoryId } },
+      "Merchant saved to the list. Money-out rows whose merchant starts with it get its category, after your rules."
+        + (listOn ? "" : " The list is off in this scope: turn it on to use it."))) {
+      setNewMerchant({ text: "", categoryId: newMerchant.categoryId });
+      setMerchantQuery("");
+    }
+  };
+
+  const changeMerchantCategory = (entry: MerchantEntry, categoryId: string) => {
+    if (!categoryId) return;
+    void changeMerchantList({ method: "PUT", path: "/entries", body: { merchant: entry.key, category_id: categoryId } },
+      `“${entry.key}” now gives the category you chose, in this scope.`);
+  };
+
+  const removeMerchantEntry = async (entry: MerchantEntry) => {
+    if (entry.custom && !(await ask(`Remove your merchant “${entry.key}” from the list? Posted transactions are not changed.`))) return;
+    void changeMerchantList({ method: "POST", path: "/entries/remove", body: { merchant: entry.key } },
+      entry.custom ? `“${entry.key}” removed from the list.` : `“${entry.key}” is back to its built-in category (${entry.default_category}).`);
+  };
 
   const retireRule = async (rule: VendorRule) => {
     if (!(await ask(`Stop suggesting “${rule.category_name}” for “${rule.match_text}”? Rows you already categorized yourself are not changed.`))) return;
@@ -1061,6 +1117,7 @@ function App() {
   const visibleCategories = categories.scopeId === scopeId ? categories.items : [];
   const categoriesLoading = categories.scopeId !== scopeId || categories.loading;
   const visibleRules = vendorRules.scopeId === scopeId ? vendorRules.items : [];
+  const activeCategoryOptions = visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>);
   const visibleTaxCategories = taxCategories.scopeId === scopeId ? taxCategories.items : [];
   const taxLoading = taxCategories.scopeId !== scopeId || taxCategories.loading;
   // Render-time guard: register rows are only shown for the scope they were loaded for.
@@ -1312,20 +1369,39 @@ function App() {
               ))}
             </div>
             <div className="file-list-title">VENDOR RULES <span>{visibleRules.filter((rule) => rule.is_active).length}</span></div>
+            <p className="accounts-intro">A rule gives its category to every description whose merchant name starts with its words, whatever the bank's card code, store number or town. Rules come before the merchant list; your own choice on a row always wins.</p>
+            <div className="account-form">
+              <label>Merchant name<input value={newRule.text} maxLength={200} placeholder="e.g. Tabriz Catering" onChange={(event) => setNewRule({ ...newRule, text: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") void addRule(); }} disabled={!serviceOnline || categoryBusy} /></label>
+              <label>Category<select aria-label="Category for the new rule" value={newRule.categoryId} onChange={(event) => setNewRule({ ...newRule, categoryId: event.target.value })} disabled={!serviceOnline || categoryBusy}>
+                <option value="">Choose…</option>
+                {activeCategoryOptions}
+              </select></label>
+              <button className="primary-button" onClick={() => void addRule()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add rule</button>
+            </div>
             <div className="account-list">
               {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
                 <div className={`account-row ${rule.prefix_only ? "rule-warning" : ""}`} key={rule.id}>
-                  <span className="account-name"><strong>{rule.prefix_only ? "⚠ " : ""}“{rule.match_text}”</strong><small>{ruleSummary(rule)}</small></span>
+                  {editingRule?.id === rule.id ? (
+                    <input value={editingRule.text} maxLength={200} aria-label={`Merchant name for rule ${rule.match_text}`} autoFocus
+                      onChange={(event) => setEditingRule({ ...editingRule, text: event.target.value })}
+                      onKeyDown={(event) => { if (event.key === "Enter") void saveRuleText(rule); if (event.key === "Escape") setEditingRule(null); }} />
+                  ) : (
+                    <span className="account-name"><strong>{rule.prefix_only ? "⚠ " : ""}“{rule.match_text}”</strong><small>{ruleSummary(rule)}</small></span>
+                  )}
                   <select aria-label={`Category for rule ${rule.match_text}`} value={rule.category_id} onChange={(event) => void changeRuleCategory(rule, event.target.value)} disabled={categoryBusy}>
                     {!visibleCategories.some((item) => item.id === rule.category_id && item.is_active) && <option value={rule.category_id}>{rule.category_name} (inactive)</option>}
                     {visibleCategories.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                   </select>
+                  {editingRule?.id === rule.id ? <>
+                    <button className="subtle-button" onClick={() => void saveRuleText(rule)} disabled={categoryBusy}>Save</button>
+                    <button className="subtle-button" onClick={() => setEditingRule(null)} disabled={categoryBusy}>Cancel</button>
+                  </> : <button className="subtle-button" onClick={() => setEditingRule({ id: rule.id, text: rule.match_text })} disabled={categoryBusy}>Edit name</button>}
                   <button className="subtle-button" onClick={() => void retireRule(rule)} disabled={categoryBusy}>Stop applying</button>
                 </div>
               ))}
             </div>
-            <div className="file-list-title">BUILT-IN MERCHANT LIST <span>{merchantList.scopeId === scopeId && merchantList.data ? merchantList.data.entry_count : "…"}</span></div>
-            <p className="accounts-intro">A fixed list of well-known Canadian merchants (gas stations, grocers, restaurants, phone companies…) mapped to the starter categories. When it is on, money-out rows from these merchants get that category, after your own choices and vendor rules. Stores that sell everything (Costco, Walmart, Amazon, Canadian Tire), transfers, card payments and income are not on it. It never sets tax treatment.</p>
+            <div className="file-list-title">MERCHANT LIST <span>{merchantList.scopeId === scopeId && merchantList.data ? merchantList.data.entry_count : "…"}</span></div>
+            <p className="accounts-intro">A built-in list of well-known Canadian merchants (gas stations, grocers, restaurants, phone companies…) mapped to the starter categories. You can give any of them another category and add merchants of your own. When the list is on, money-out rows from these merchants get that category, after your own choices and vendor rules. Stores that sell everything (Costco, Walmart, Amazon, Canadian Tire), transfers, card payments and income are not on it. It never sets tax treatment.</p>
             {merchantList.scopeId === scopeId && merchantList.error && <div className="notice error">{merchantList.error}</div>}
             {merchantList.scopeId === scopeId && merchantList.data && (() => {
               const data = merchantList.data;
@@ -1337,15 +1413,31 @@ function App() {
                 </label>
                 <p className="review-hint">{merchantListSummary(data)}</p>
                 <div className="account-form">
+                  <label>Add a merchant<input value={newMerchant.text} maxLength={100} placeholder="e.g. Khorak Market" onChange={(event) => setNewMerchant({ ...newMerchant, text: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") void addMerchant(); }} disabled={!serviceOnline || categoryBusy} /></label>
+                  <label>Category<select aria-label="Category for the new merchant" value={newMerchant.categoryId} onChange={(event) => setNewMerchant({ ...newMerchant, categoryId: event.target.value })} disabled={!serviceOnline || categoryBusy}>
+                    <option value="">Choose…</option>
+                    {activeCategoryOptions}
+                  </select></label>
+                  <button className="primary-button" onClick={() => void addMerchant()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add merchant</button>
+                </div>
+                <div className="account-form">
                   <label>Search merchants<input value={merchantQuery} placeholder="e.g. esso or Fuel" onChange={(event) => setMerchantQuery(event.target.value)} /></label>
                 </div>
                 <div className="account-list merchant-list">
-                  {shownEntries.slice(0, 50).map((entry) => (
-                    <div className={`account-row ${entry.excluded || !entry.category_available ? "inactive" : ""}`} key={entry.key}>
-                      <span className="account-name"><strong>{entry.key}{entry.match === "exact" ? " (exact)" : ""}</strong><small>→ {entry.category}{entry.category_available ? "" : " (no such category in this scope)"}{data.enabled && entry.pending_matches ? ` · ${entry.pending_matches} unposted ${entry.pending_matches === 1 ? "row" : "rows"}` : ""}</small></span>
-                      <button className="subtle-button" onClick={() => void toggleMerchantEntry(entry)} disabled={categoryBusy}>{entry.excluded ? "Use again" : "Switch off"}</button>
-                    </div>
-                  ))}
+                  {shownEntries.slice(0, 50).map((entry) => {
+                    const current = entry.category_id ?? visibleCategories.find((item) => item.is_active && item.name.toLowerCase() === entry.category.toLowerCase())?.id ?? "";
+                    return (
+                      <div className={`account-row ${entry.excluded || !entry.category_available ? "inactive" : ""}`} key={entry.key}>
+                        <span className="account-name"><strong>{entry.key}</strong><small>{entryDetail(entry, data.enabled)}</small></span>
+                        <select aria-label={`Category for merchant ${entry.key}`} value={current} onChange={(event) => changeMerchantCategory(entry, event.target.value)} disabled={categoryBusy}>
+                          {!current && <option value="">{entry.category} (not in this scope)</option>}
+                          {activeCategoryOptions}
+                        </select>
+                        {(entry.custom || entry.category_id) && <button className="subtle-button" onClick={() => void removeMerchantEntry(entry)} disabled={categoryBusy}>{entry.custom ? "Remove" : "Reset"}</button>}
+                        {!entry.custom && <button className="subtle-button" onClick={() => void toggleMerchantEntry(entry)} disabled={categoryBusy}>{entry.excluded ? "Use again" : "Switch off"}</button>}
+                      </div>
+                    );
+                  })}
                   {shownEntries.length > 50 && <div className="detail-empty">{shownEntries.length - 50} more: search to narrow the list.</div>}
                   {!shownEntries.length && <div className="detail-empty">No listed merchant matches this search.</div>}
                 </div>

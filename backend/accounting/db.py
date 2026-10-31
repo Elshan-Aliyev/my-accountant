@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -832,6 +832,31 @@ def _migration_11(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[11] = _migration_11
+
+
+def _migration_12(connection: sqlite3.Connection) -> None:
+    """A scope's own changes to the merchant list: another category for a built-in merchant, or a merchant it added.
+
+    Additive only, and empty. A row whose key is a built-in entry replaces that entry's category in this scope; any
+    other row is a merchant the user added. Rows are settings: removing one resets or drops the entry (audited).
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        CREATE TABLE merchant_list_entries (
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            merchant_key TEXT NOT NULL CHECK (length(merchant_key) BETWEEN 1 AND 100),
+            category_id TEXT NOT NULL,
+            match TEXT NOT NULL CHECK (match IN ('prefix', 'exact')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            PRIMARY KEY (scope_id, merchant_key),
+            FOREIGN KEY(category_id, scope_id) REFERENCES expense_categories(id, scope_id) ON DELETE RESTRICT
+        );
+        """
+    )
+
+
+_MIGRATIONS[12] = _migration_12
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

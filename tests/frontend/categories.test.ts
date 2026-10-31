@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, type Category, type VendorRule } from "../../src/categories.ts";
+import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "../../src/categories.ts";
 import { buildReviewPatch, rememberWanted, reviewFormFrom, type ReviewedRecord } from "../../src/staging.ts";
 
 function record(overrides: Partial<ReviewedRecord> = {}): ReviewedRecord {
@@ -53,12 +53,12 @@ test("choosing or clearing a category sends only that change; a rule suggestion 
 test("a rule says what it matches and how many unposted rows it categorizes", () => {
   const rule = { id: "v1", scope_id: "default-personal", match_text: "tim hortons", match_kind: "merchant", category_id: "c1",
     category_name: "Restaurants & Coffee", category_active: true, is_active: true, pending_matches: 3, updated_at: "" } as VendorRule;
-  assert.equal(ruleSummary(rule), "Any description from “tim hortons” → Restaurants & Coffee · 3 unposted rows");
+  assert.equal(ruleSummary(rule), "Descriptions starting with “tim hortons” → Restaurants & Coffee · 3 unposted rows");
   assert.equal(ruleSummary({ ...rule, match_kind: "exact", match_text: "x #1", pending_matches: 1 }), "Exactly “x #1” → Restaurants & Coffee · 1 unposted row");
   assert.equal(ruleSummary({ ...rule, category_active: false, pending_matches: 0 }),
-    "Any description from “tim hortons” → Restaurants & Coffee (category inactive: rule not applied)");
+    "Descriptions starting with “tim hortons” → Restaurants & Coffee (category inactive: rule not applied)");
   assert.equal(ruleSummary({ ...rule, match_text: "c-idp", prefix_only: true, pending_matches: 0 }),
-    "“c-idp” is only the bank's card-purchase code, not a merchant: this rule no longer matches anything. Stop it, then save the category again on a row of that merchant.");
+    "“c-idp” is only the bank's card-purchase code, not a merchant: this rule no longer matches anything. Edit it to the merchant's name, or stop it.");
   assert.equal(categoryLabel({ id: "c1", name: "Meals", source: "rule", rule_id: "v1", rule_match: "tim hortons" }), "Meals (vendor rule)");
 });
 
@@ -86,4 +86,10 @@ test("an exception says so and names what it replaces", () => {
   assert.equal(exceptionText({ ...exception, overrides: { name: "Coffee", source: "rule", match: "tim hortons" } }),
     "Exception for this row only: your rule (“tim hortons”) gives Coffee, and still does for other rows.");
   assert.equal(exceptionText({ ...exception, overrides: null }), null);
+});
+
+test("a typed merchant name needs at least three letters", () => {
+  assert.equal(validateMerchantText("  Tabriz Catering "), null);
+  assert.equal(validateMerchantText("7-Eleven"), null);
+  for (const bad of ["", "ab", "  ", "12345", "a1-b2"]) assert.match(validateMerchantText(bad) ?? "", /at least 3 letters/);
 });

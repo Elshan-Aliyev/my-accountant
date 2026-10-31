@@ -8,6 +8,10 @@ the entry key or starting with it followed by a space (the longest such entry wi
 short or generic names (``rogers``, ``metro``), match only that exact key, so "rogers bank" or "metro vancouver"
 are never caught.
 
+A scope can give a built-in merchant another of its categories, and add merchants of its own (prefix entries that
+name a category directly). Both are stored per scope (``merchant_list_entries``) and follow the same rules: they
+apply only while the list is on, to money-out rows, after the user's own choices and vendor rules.
+
 The list leaves out what a merchant name cannot settle: stores that sell everything (Costco, Walmart, Amazon,
 Canadian Tire), transfers, card payments, cash withdrawals and income. Entries never imply tax treatment.
 """
@@ -18,11 +22,14 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from accounting.categories import CategoryError, _audit, _require_scope, _write, active_rules, merchant_key
+from accounting.categories import (
+    CategoryError, _audit, _require_scope, _write, active_rules, merchant_key, require_active_category, typed_key,
+)
 from accounting.db import account_name_key
 
 VERSION = "2026-10-ca-1"
 NOT_FOUND = "Merchant not found in the built-in list"
+ENTRY_NOT_FOUND = "This merchant has no change of yours to remove."
 
 
 class Entry(NamedTuple):
@@ -96,23 +103,22 @@ ENTRIES: tuple[Entry, ...] = tuple(
                "world vision canada")
     + _entries("Professional Services", "h&r block")
 )
-_PREFIX = {entry.key: entry for entry in ENTRIES if entry.match == "prefix"}
-_EXACT = {entry.key: entry for entry in ENTRIES if entry.match == "exact"}
 _BY_KEY = {entry.key: entry for entry in ENTRIES}
 
 
-def find_entry(description: str | None) -> Entry | None:
-    """The list entry a description belongs to, regardless of scope settings (longest prefix, or exact)."""
+def find_key(description: str | None, entries: dict[str, str]) -> str | None:
+    """The entry key a description belongs to among ``entries`` (key -> match): its exact key, else the longest
+    leading words of its merchant key that form a prefix entry."""
     key = merchant_key(description)
     if not key:
         return None
-    if key in _EXACT:
-        return _EXACT[key]
+    if entries.get(key) == "exact":
+        return key
     tokens = key.split(" ")
     for size in range(len(tokens), 0, -1):
         candidate = " ".join(tokens[:size])
-        if candidate in _PREFIX:
-            return _PREFIX[candidate]
+        if entries.get(candidate) == "prefix":
+            return candidate
     return None
 
 
@@ -121,16 +127,18 @@ class CategoryContext:
     """What decides a row's category besides its own choice: the scope's vendor rules and, when on, the list."""
 
     rules: dict[str, dict[str, Any]]
-    # entry key -> {"category_id", "category_name"} for entries that can apply in this scope; empty when the list is off
+    # entry key -> {"category_id", "category_name", "match"} for entries (built-in, changed or added by the user) that
+    # can apply in this scope; empty when the list is off
     builtin: dict[str, dict[str, Any]] = field(default_factory=dict)
+    kinds: dict[str, str] | None = None  # entry key -> match, computed once by ``category_context``
 
     def builtin_for(self, description: str | None, direction: str | None) -> dict[str, Any] | None:
         if not self.builtin or direction != "debit":
             return None
-        entry = find_entry(description)
-        if entry is None or entry.key not in self.builtin:
+        key = find_key(description, {k: v["match"] for k, v in self.builtin.items()} if self.kinds is None else self.kinds)
+        if key is None:
             return None
-        return self.builtin[entry.key] | {"match": entry.key}
+        return {"category_id": self.builtin[key]["category_id"], "category_name": self.builtin[key]["category_name"], "match": key}
 
 
 def _enabled(connection: sqlite3.Connection, scope_id: str) -> bool:
@@ -149,16 +157,38 @@ def _active_categories(connection: sqlite3.Connection, scope_id: str) -> dict[st
         "SELECT id, name, name_key FROM expense_categories WHERE scope_id = ? AND is_active = 1", (scope_id,))}
 
 
+def _scope_entries(connection: sqlite3.Connection, scope_id: str) -> list[dict[str, Any]]:
+    """The list as this scope has it: merchants the user added (first, by name), then the built-in entries with any
+    category the user chose for them. ``applies`` is (category id, name) when the entry's category is active, else None."""
+    categories = _active_categories(connection, scope_id)
+    excluded = _excluded(connection, scope_id)
+    own = {row["merchant_key"]: row for row in connection.execute(
+        "SELECT e.merchant_key, e.category_id, e.match, c.name, c.is_active FROM merchant_list_entries e JOIN expense_categories c "
+        "ON c.id = e.category_id AND c.scope_id = e.scope_id WHERE e.scope_id = ? ORDER BY e.merchant_key", (scope_id,))}
+
+    def chosen(row: sqlite3.Row) -> tuple[str, str] | None:
+        return (row["category_id"], row["name"]) if row["is_active"] else None
+
+    entries = [{"key": key, "category": row["name"], "default_category": None, "category_id": row["category_id"],
+                "match": row["match"], "custom": True, "excluded": False, "applies": chosen(row)}
+               for key, row in own.items() if key not in _BY_KEY]
+    for entry in ENTRIES:
+        row = own.get(entry.key)
+        entries.append({"key": entry.key, "category": row["name"] if row else entry.category, "default_category": entry.category,
+                        "category_id": row["category_id"] if row else None, "match": entry.match, "custom": False,
+                        "excluded": entry.key in excluded,
+                        "applies": chosen(row) if row else categories.get(account_name_key(entry.category))})
+    return entries
+
+
 def category_context(connection: sqlite3.Connection, scope_id: str) -> CategoryContext:
     context = CategoryContext(rules=active_rules(connection, scope_id))
     if not _enabled(connection, scope_id):
         return context
-    categories = _active_categories(connection, scope_id)
-    excluded = _excluded(connection, scope_id)
-    for entry in ENTRIES:
-        category = categories.get(account_name_key(entry.category))
-        if category and entry.key not in excluded:
-            context.builtin[entry.key] = {"category_id": category[0], "category_name": category[1]}
+    for entry in _scope_entries(connection, scope_id):
+        if entry["applies"] and not entry["excluded"]:
+            context.builtin[entry["key"]] = {"category_id": entry["applies"][0], "category_name": entry["applies"][1], "match": entry["match"]}
+    context.kinds = {key: value["match"] for key, value in context.builtin.items()}
     return context
 
 
@@ -185,13 +215,11 @@ def _pending_matches(connection: sqlite3.Connection, scope_id: str, context: Cat
 def list_state(connection: sqlite3.Connection, scope_id: str) -> dict[str, Any]:
     _require_scope(connection, scope_id, NOT_FOUND)
     enabled = _enabled(connection, scope_id)
-    categories = _active_categories(connection, scope_id)
-    excluded = _excluded(connection, scope_id)
     counts = _pending_matches(connection, scope_id, category_context(connection, scope_id))
-    entries = [{"key": entry.key, "category": entry.category, "match": entry.match,
-                "category_available": account_name_key(entry.category) in categories, "excluded": entry.key in excluded,
-                "pending_matches": counts.get(entry.key, 0)} for entry in ENTRIES]
-    return {"scope_id": scope_id, "enabled": enabled, "version": VERSION, "entry_count": len(ENTRIES),
+    entries = [{key: value for key, value in entry.items() if key != "applies"}
+               | {"category_available": entry["applies"] is not None, "pending_matches": counts.get(entry["key"], 0)}
+               for entry in _scope_entries(connection, scope_id)]
+    return {"scope_id": scope_id, "enabled": enabled, "version": VERSION, "entry_count": len(entries),
             "entries_without_category": sum(not e["category_available"] for e in entries), "entries": entries}
 
 
@@ -223,3 +251,57 @@ def set_excluded(connection: sqlite3.Connection, scope_id: str, key: str, exclud
 
         _write(connection, write)
     return list_state(connection, scope_id)
+
+
+def _entry_audit(connection: sqlite3.Connection, action: str, scope_id: str, key: str, after: dict[str, Any]) -> None:
+    # A built-in key is the app's own data; a merchant the user typed is not written to the audit log.
+    builtin = key in _BY_KEY
+    _audit(connection, action, "accounting_scope", scope_id,
+           {"scope_id": scope_id, "custom": not builtin} | ({"merchant_key": key} if builtin else {}) | after)
+
+
+def save_entry(connection: sqlite3.Connection, scope_id: str, text: str, category_id: str) -> dict[str, Any]:
+    """Give a merchant a category in this scope's list: another category for a built-in merchant, or a merchant the
+    user adds (matched on its leading words, like the built-in ones). Choosing a built-in merchant's own category
+    again removes the change."""
+    _require_scope(connection, scope_id, NOT_FOUND)
+    key = typed_key(text)
+    require_active_category(connection, scope_id, category_id)
+    builtin = _BY_KEY.get(key)
+    if builtin:
+        (name_key,) = connection.execute("SELECT name_key FROM expense_categories WHERE id = ?", (category_id,)).fetchone()
+        if name_key == account_name_key(builtin.category):
+            if _own_row(connection, scope_id, key):
+                return remove_entry(connection, scope_id, key)
+            return list_state(connection, scope_id)
+    row = _own_row(connection, scope_id, key)
+    if row is None or row["category_id"] != category_id:
+        def write():
+            connection.execute(
+                "INSERT INTO merchant_list_entries(scope_id, merchant_key, category_id, match) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(scope_id, merchant_key) DO UPDATE SET category_id = excluded.category_id, "
+                "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')", (scope_id, key, category_id, builtin.match if builtin else "prefix"))
+            _entry_audit(connection, "merchant_list_entry_saved", scope_id, key, {"category_id": category_id})
+
+        _write(connection, write)
+    return list_state(connection, scope_id)
+
+
+def remove_entry(connection: sqlite3.Connection, scope_id: str, text: str) -> dict[str, Any]:
+    """Drop a merchant the user added, or give a built-in merchant its own category back."""
+    _require_scope(connection, scope_id, NOT_FOUND)
+    key = typed_key(text)
+    if _own_row(connection, scope_id, key) is None:
+        raise CategoryError(ENTRY_NOT_FOUND, 404)
+
+    def delete():
+        connection.execute("DELETE FROM merchant_list_entries WHERE scope_id = ? AND merchant_key = ?", (scope_id, key))
+        _entry_audit(connection, "merchant_list_entry_removed", scope_id, key, {})
+
+    _write(connection, delete)
+    return list_state(connection, scope_id)
+
+
+def _own_row(connection: sqlite3.Connection, scope_id: str, key: str) -> sqlite3.Row | None:
+    return connection.execute("SELECT category_id FROM merchant_list_entries WHERE scope_id = ? AND merchant_key = ?",
+                              (scope_id, key)).fetchone()

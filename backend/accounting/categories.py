@@ -4,7 +4,8 @@ A category belongs to one accounting scope for its whole life and is deactivated
 maps a key to one category of the same scope. New rules store a *merchant key*: the normalized description
 (whitespace collapsed, case folded) without store numbers, reference codes and a trailing province, so one rule
 covers every branch of a merchant. Rules saved earlier hold the whole normalized description; a row is matched
-on that exact key first and on its merchant key second. Rules only suggest: a row's own category choice always
+on that exact key first, on its merchant key second, and on the longest leading words of its merchant key last,
+so a rule typed in Settings ("tabriz") covers longer names ("tabriz catering"). Rules only suggest: a row's own category choice always
 wins, a rule applies only while both it and its category are active, and nothing is posted because of a rule.
 Audit events record IDs, status and counts, never category names, keys or descriptions.
 """
@@ -22,6 +23,8 @@ NOT_FOUND = "Category not found"
 RULE_NOT_FOUND = "Vendor rule not found"
 DUPLICATE_NAME = "A category with this name already exists in this accounting scope."
 INACTIVE_CATEGORY = "This category is inactive. Choose an active category."
+MERCHANT_TEXT = "Enter a merchant name with at least 3 letters (the bank's card code and store numbers are left out)."
+RULE_EXISTS = "A rule for “{}” already exists. Change that rule's category instead."
 # An optional starting point, added only when the user asks, per scope. Expense categories only: income, refunds
 # and transfers are not expense categories, "uncategorized" is the absence of one, and no name implies tax treatment.
 STARTER_CATEGORIES = (
@@ -85,15 +88,31 @@ def is_prefix_only(key: str) -> bool:
     return sum(ch.isalpha() for ch in rest) < 3 and rest != match_key(key)
 
 
+def typed_key(text: str) -> str:
+    """The key for a merchant name the user typed (a rule or a list entry), in the form statement lines reduce to.
+
+    "C-IDP PURCHASE-6181 Tabriz Catering #12" gives "tabriz catering". Refused (422) when no merchant name is left.
+    """
+    key = merchant_key(text)
+    if sum(ch.isalpha() for ch in key) < 3 or is_prefix_only(key):
+        raise CategoryError(MERCHANT_TEXT, 422)
+    return key
+
+
 def rule_for(rules: dict[str, dict[str, Any]], description: str | None) -> dict[str, Any] | None:
-    """The applicable rule for a description: on its exact key first, else on its merchant key."""
+    """The applicable rule for a description: on its exact key first, else on its merchant key, else on the longest
+    leading words of its merchant key (a rule "tabriz" covers "tabriz catering"; never "tabrizi")."""
     exact = match_key(description)
     if not exact:
         return None
     if exact in rules:
         return rules[exact] | {"match": exact}
-    key = merchant_key(description)
-    return rules[key] | {"match": key} if key in rules else None
+    tokens = merchant_key(description).split(" ")
+    for size in range(len(tokens), 0, -1):
+        key = " ".join(tokens[:size])
+        if key in rules and (size == len(tokens) or not is_prefix_only(key)):
+            return rules[key] | {"match": key}
+    return None
 
 
 def _audit(connection: sqlite3.Connection, action: str, entity_type: str, entity_id: str, after: dict[str, Any],
@@ -283,16 +302,67 @@ def save_rule(connection: sqlite3.Connection, scope_id: str, key: str, category_
     return rule_id
 
 
-def change_rule_category(connection: sqlite3.Connection, scope_id: str, rule_id: str, category_id: str) -> dict[str, Any]:
-    """Point an active rule at another active category of its scope. Only unposted rows change; posted ones never do."""
+def _rule_exists(connection: sqlite3.Connection, scope_id: str, key: str) -> bool:
+    return connection.execute("SELECT 1 FROM vendor_rules WHERE scope_id = ? AND match_key = ? AND is_active = 1",
+                              (scope_id, key)).fetchone() is not None
+
+
+def _saved_rule(connection: sqlite3.Connection, scope_id: str, rule_id: str) -> dict[str, Any]:
+    row = connection.execute(_RULES + "WHERE r.id = ?", (rule_id,)).fetchone()
+    return _rule_payload(row, _pending_matches(connection, scope_id).get(rule_id, 0))
+
+
+def create_rule(connection: sqlite3.Connection, scope_id: str, text: str, category_id: str) -> dict[str, Any]:
+    """A rule typed in Settings: the merchant name the user entered, reduced to a merchant key, to one active category."""
+    _require_scope(connection, scope_id, RULE_NOT_FOUND)
+    key = typed_key(text)
+    require_active_category(connection, scope_id, category_id)
+    if _rule_exists(connection, scope_id, key):
+        raise CategoryError(RULE_EXISTS.format(key), 409)
+    rule_id = ""
+
+    def insert():
+        nonlocal rule_id
+        rule_id = save_rule(connection, scope_id, key, category_id)
+
+    _write(connection, insert)
+    return _saved_rule(connection, scope_id, rule_id)
+
+
+def update_rule(connection: sqlite3.Connection, scope_id: str, rule_id: str, category_id: str | None = None,
+                text: str | None = None) -> dict[str, Any]:
+    """Point an active rule at another active category of its scope, change the merchant name it matches, or both.
+
+    A rule's key never changes in place: new text stops this rule and saves a new one (returned), so history shows
+    both. Only unposted rows change; posted transactions never do.
+    """
     _require_scope(connection, scope_id, RULE_NOT_FOUND)
     row = connection.execute(_RULES + "WHERE r.id = ? AND r.scope_id = ? AND r.is_active = 1", (rule_id, scope_id)).fetchone()
     if row is None:
         raise CategoryError(RULE_NOT_FOUND, 404)
+    key = typed_key(text) if text is not None else row["match_key"]
+    category_id = category_id or row["category_id"]
     require_active_category(connection, scope_id, category_id)
-    _write(connection, lambda: save_rule(connection, scope_id, row["match_key"], category_id))
-    row = connection.execute(_RULES + "WHERE r.id = ?", (rule_id,)).fetchone()
-    return _rule_payload(row, _pending_matches(connection, scope_id).get(rule_id, 0))
+    if key == row["match_key"]:
+        _write(connection, lambda: save_rule(connection, scope_id, key, category_id))
+        return _saved_rule(connection, scope_id, rule_id)
+    if _rule_exists(connection, scope_id, key):
+        raise CategoryError(RULE_EXISTS.format(key), 409)
+    new_id = ""
+
+    def replace():
+        nonlocal new_id
+        _stop_rule(connection, scope_id, rule_id)
+        new_id = save_rule(connection, scope_id, key, category_id)
+
+    _write(connection, replace)
+    return _saved_rule(connection, scope_id, new_id)
+
+
+def _stop_rule(connection: sqlite3.Connection, scope_id: str, rule_id: str) -> None:
+    connection.execute("UPDATE vendor_rules SET is_active = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", (rule_id,))
+    _audit(connection, "vendor_rule_deactivated", "vendor_rule", rule_id, {"scope_id": scope_id, "is_active": False},
+           before={"is_active": True})
 
 
 def deactivate_rule(connection: sqlite3.Connection, scope_id: str, rule_id: str) -> dict[str, Any]:
@@ -301,11 +371,6 @@ def deactivate_rule(connection: sqlite3.Connection, scope_id: str, rule_id: str)
     if row is None:
         raise CategoryError(RULE_NOT_FOUND, 404)
     if row["is_active"]:
-        def update():
-            connection.execute("UPDATE vendor_rules SET is_active = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", (rule_id,))
-            _audit(connection, "vendor_rule_deactivated", "vendor_rule", rule_id, {"scope_id": scope_id, "is_active": False},
-                   before={"is_active": True})
-
-        _write(connection, update)
+        _write(connection, lambda: _stop_rule(connection, scope_id, rule_id))
         row = connection.execute(_RULES + "WHERE r.id = ?", (rule_id,)).fetchone()
     return _rule_payload(row)

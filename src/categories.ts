@@ -38,6 +38,11 @@ export function validateCategoryName(name: string): string | null {
   return null;
 }
 
+/** A merchant name typed for a rule or a list entry; the service also drops the bank's card code and store numbers. */
+export function validateMerchantText(text: string): string | null {
+  return (text.match(/\p{L}/gu) ?? []).length >= 3 ? null : "Enter a merchant name with at least 3 letters.";
+}
+
 export function categoryLabel(category: CategoryRef): string {
   if (!category.id || !category.name) return "Uncategorized";
   if (category.source === "rule") return `${category.name} (vendor rule)`;
@@ -63,9 +68,9 @@ export function exceptionText(category: CategoryRef): string | null {
 export function ruleSummary(rule: VendorRule): string {
   if (rule.prefix_only) {
     return `“${rule.match_text}” is only the bank's card-purchase code, not a merchant: this rule no longer matches anything. `
-      + "Stop it, then save the category again on a row of that merchant.";
+      + "Edit it to the merchant's name, or stop it.";
   }
-  const match = rule.match_kind === "merchant" ? `Any description from “${rule.match_text}”` : `Exactly “${rule.match_text}”`;
+  const match = rule.match_kind === "merchant" ? `Descriptions starting with “${rule.match_text}”` : `Exactly “${rule.match_text}”`;
   if (!rule.category_active) return `${match} → ${rule.category_name} (category inactive: rule not applied)`;
   return `${match} → ${rule.category_name} · ${rule.pending_matches} unposted ${rule.pending_matches === 1 ? "row" : "rows"}`;
 }

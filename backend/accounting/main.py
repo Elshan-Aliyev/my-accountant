@@ -26,15 +26,16 @@ from accounting.categories import (
     create_category,
     deactivate_category,
     add_starter_categories,
-    change_rule_category,
+    create_rule,
     deactivate_rule,
     list_categories,
     list_rules,
     rename_category,
+    update_rule,
 )
 from accounting.db import connect, migrate
 from accounting.settings import get_settings, set_default_currency
-from accounting.merchant_list import list_state, set_enabled, set_excluded
+from accounting.merchant_list import list_state, remove_entry, save_entry, set_enabled, set_excluded
 from accounting.tax import (
     TaxCategoryError,
     create_tax_category,
@@ -194,9 +195,34 @@ class TransactionCategorySave(BaseModel):
     apply_to_uncategorized: StrictBool = False
 
 
-class RuleUpdate(BaseModel):
+class RuleCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    match_text: str = Field(min_length=1, max_length=200)
     category_id: str = Field(min_length=1, max_length=100)
+
+
+class RuleUpdate(BaseModel):
+    """A new category, a new merchant name, or both."""
+    model_config = ConfigDict(extra="forbid")
+    category_id: str | None = Field(default=None, min_length=1, max_length=100)
+    match_text: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _something(self):
+        if self.category_id is None and self.match_text is None:
+            raise ValueError("Give a category or a merchant name.")
+        return self
+
+
+class MerchantEntrySave(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    merchant: str = Field(min_length=1, max_length=100)
+    category_id: str = Field(min_length=1, max_length=100)
+
+
+class MerchantEntryRemove(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    merchant: str = Field(min_length=1, max_length=100)
 
 
 class MerchantListUpdate(BaseModel):
@@ -799,7 +825,16 @@ def get_vendor_rules(scope_id: str) -> list[dict]:
 def repoint_vendor_rule(scope_id: str, rule_id: str, request: RuleUpdate) -> dict:
     try:
         with _connection() as connection:
-            return change_rule_category(connection, scope_id, rule_id, request.category_id)
+            return update_rule(connection, scope_id, rule_id, request.category_id, request.match_text)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/vendor-rules", status_code=201)
+def add_vendor_rule(scope_id: str, request: RuleCreate) -> dict:
+    try:
+        with _connection() as connection:
+            return create_rule(connection, scope_id, request.match_text, request.category_id)
     except CategoryError as exc:
         raise _category_error(exc) from exc
 
@@ -827,6 +862,26 @@ def change_merchant_entry(scope_id: str, request: MerchantEntryUpdate) -> dict:
     try:
         with _connection() as connection:
             return set_excluded(connection, scope_id, request.merchant_key, request.excluded)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.put("/scopes/{scope_id}/merchant-list/entries")
+def save_merchant_entry(scope_id: str, request: MerchantEntrySave) -> dict:
+    """Another category for a built-in merchant, or a merchant of the user's own, in this scope's list."""
+    try:
+        with _connection() as connection:
+            return save_entry(connection, scope_id, request.merchant, request.category_id)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/merchant-list/entries/remove")
+def remove_merchant_entry(scope_id: str, request: MerchantEntryRemove) -> dict:
+    """Drop a merchant the user added, or reset a built-in merchant to its own category."""
+    try:
+        with _connection() as connection:
+            return remove_entry(connection, scope_id, request.merchant)
     except CategoryError as exc:
         raise _category_error(exc) from exc
 
