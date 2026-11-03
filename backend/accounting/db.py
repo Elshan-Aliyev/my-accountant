@@ -931,6 +931,8 @@ def _migration_15(connection: sqlite3.Connection) -> None:
         ALTER TABLE transactions ADD COLUMN posted_description TEXT;
         ALTER TABLE transactions ADD COLUMN posted_amount_minor INTEGER;
         ALTER TABLE transactions ADD COLUMN posted_direction TEXT CHECK (posted_direction IS NULL OR posted_direction IN ('debit', 'credit'));
+        -- The backfill (and any later look-up of one transaction's history) must not scan the whole history per row.
+        CREATE INDEX audit_events_entity_idx ON audit_events(entity_type, entity_id, action);
         UPDATE transactions SET category_source = CASE
             WHEN EXISTS (SELECT 1 FROM audit_events e WHERE e.entity_type = 'transaction' AND e.entity_id = transactions.id
                          AND e.action = 'transaction_category_changed') THEN 'user'

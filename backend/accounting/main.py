@@ -128,7 +128,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="Accounting Intelligence", version="0.4.0", lifespan=lifespan,
+    title="Accounting Intelligence", version="0.4.1", lifespan=lifespan,
     dependencies=[Depends(require_local_token)], docs_url=None, redoc_url=None, openapi_url=None,
 )
 app.add_middleware(

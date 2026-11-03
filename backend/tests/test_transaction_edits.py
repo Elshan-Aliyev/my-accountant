@@ -229,3 +229,27 @@ def test_migration_15_backfills_category_sources_from_the_history(tmp_path, monk
     sources = dict(connection.execute("SELECT id, category_source FROM transactions"))
     assert sources == {"ruled": "rule", "listed": "builtin", "changed": "user", "cleared": None, "old": "user"}
     connection.close()
+
+
+def test_migration_15_is_fast_on_a_ledger_with_a_long_history(tmp_path, monkeypatch):
+    """The app waits about 25 s for the service; the backfill must not scan the whole history once per transaction."""
+    import time
+
+    real = db.SCHEMA_VERSION
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 14)
+    connection = connect(tmp_path / "big.sqlite3")
+    migrate(connection)
+    connection.executescript(
+        "INSERT INTO bank_accounts(id,scope_id,name,name_key,account_type,currency) VALUES ('a','default-personal','Synthetic A','synthetic a','chequing','CAD');"
+        "INSERT INTO expense_categories(id,scope_id,name,name_key) VALUES ('c','default-personal','Synthetic Cat','synthetic cat');")
+    connection.executemany("INSERT INTO transactions(id,scope_id,account_id,description,category_id) VALUES (?,?,?,?,?)",
+                           [(f"t{n}", PERSONAL, "a", "Synthetic", "c") for n in range(3000)])
+    connection.executemany("INSERT INTO audit_events(id,actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?,?)",
+                           [(f"e{n}", "user", "transaction_posted" if n % 4 else "transaction_category_changed", "transaction",
+                             f"t{n % 3000}", json.dumps({"category_source": "rule"})) for n in range(12000)])
+    connection.commit()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", real)
+    start = time.perf_counter()
+    migrate(connection, tmp_path / "backups")
+    assert time.perf_counter() - start < 3
+    connection.close()
