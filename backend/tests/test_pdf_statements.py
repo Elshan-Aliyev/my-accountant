@@ -6,7 +6,7 @@ import pytest
 
 import accounting.imports as imports
 from pdf_builder import activity_statement, build_pdf, card_statement, chequing_statement
-from test_staged_review import PERSONAL, api, records  # noqa: F401  (``api`` is a fixture)
+from test_staged_review import PERSONAL, api, records, validation  # noqa: F401  (``api`` is a fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +71,32 @@ def test_chequing_running_balance_mismatch_is_caught():
     rows, _ = parse(chequing_statement(fee_balance="1,119.40"))
     assert details(rows[0])["statement"]["reconciliation"]["running_balances"] is False
     assert all("statement_totals_unreconciled" in r["review_reasons"] for r in rows)
+
+
+def test_reconciliation_warning_does_not_make_clear_withdrawal_direction_ambiguous(api):
+    client, _, tmp_path = api
+    folder = tmp_path / f"reconcile-{uuid.uuid4().hex[:8]}"
+    folder.mkdir()
+    (folder / "statement.pdf").write_bytes(chequing_statement(fee_balance="1,119.40"))
+    preview = client.post(f"/scopes/{PERSONAL}/imports/preview", json={"selected_folder": str(folder)}).json()
+    batch = client.post(f"/scopes/{PERSONAL}/imports/scan", json={
+        "selected_folder": str(folder), "preview_token": preview["preview_token"]
+    }).json()
+    client.post(f"/scopes/{PERSONAL}/imports/{batch['id']}/process")
+    account = client.post(f"/scopes/{PERSONAL}/accounts", json={
+        "name": "Synthetic CAD Chequing", "account_type": "chequing", "currency": "CAD",
+        "account_number": "01234-5678901",
+    }).json()
+
+    rows = records(client, PERSONAL, batch["id"])
+
+    assert rows
+    assert all("statement_totals_unreconciled" in row["review_reasons"] for row in rows)
+    assert all(row["review"]["account_id"] == account["id"] for row in rows)
+    assert all(row["effective"]["currency"] == "CAD" for row in rows)
+    assert all(row["eligible"] for row in rows)
+    assert all("amount_needs_review" not in {finding["code"] for finding in row["findings"]} for row in rows)
+    assert validation(client, PERSONAL, batch["id"])["counts"]["ready"] == len(rows)
 
 
 def test_a_date_outside_the_statement_period_is_flagged():

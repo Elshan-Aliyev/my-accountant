@@ -31,13 +31,14 @@ DATE_REASONS = {"missing_date", "unrecognized_date", "ambiguous_date", "missing_
                 "date_outside_statement_period"}
 AMOUNT_REASONS = {"missing_amount", "unrecognized_amount", "fractional_minor_unit", "zero_amount", "missing_amount_column",
                   "multiple_amounts_without_headers", "multiple_currency_amounts", "ambiguous_direction",
-                  "debit_sign_conflict", "credit_sign_conflict", "statement_totals_unreconciled"}
+                  "debit_sign_conflict", "credit_sign_conflict"}
+STATEMENT_REASONS = {"statement_totals_unreconciled"}
 CURRENCY_REASONS = {"missing_currency", "multiple_currency_amounts"}
 # A missing currency is resolved by any fallback; several currencies on one row always need the user's choice.
 AMBIGUOUS_CURRENCY_REASONS = {"multiple_currency_amounts"}
 NOT_TRANSACTION_REASONS = {"unrecognized_columns", "no_transaction_rows", "unreadable_page", "ocr_unavailable"}
 CONFIRMABLE_REASONS = {"overlap_candidate", "cross_scope_duplicate"}
-KNOWN_REASONS = DATE_REASONS | AMOUNT_REASONS | CURRENCY_REASONS | NOT_TRANSACTION_REASONS | CONFIRMABLE_REASONS
+KNOWN_REASONS = DATE_REASONS | AMOUNT_REASONS | CURRENCY_REASONS | STATEMENT_REASONS | NOT_TRANSACTION_REASONS | CONFIRMABLE_REASONS
 
 FINDINGS = {
     "account_missing": ("account_id", "Choose the account this transaction belongs to."),
@@ -84,8 +85,19 @@ class ReviewError(ValueError):
     """A safe, user-displayable conflict (HTTP 409)."""
 
 
-# The account whose number matches the row's printed account identifier, within the batch's scope (at most one: unique key).
-_NUMBER_MATCH = f"m.scope_id = b.scope_id AND m.account_number_key = {account_number_sql('r.account_identifier')}"
+# Only active accounts are eligible. A four-digit statement suffix is accepted only when unique among active accounts.
+_STATEMENT_NUMBER = account_number_sql("r.account_identifier")
+_STATEMENT_SUFFIX = f"substr({_STATEMENT_NUMBER}, -4)"
+_NUMBER_MATCH = (
+    f"m.scope_id = b.scope_id AND m.is_active = 1 AND ("
+    f"m.account_number_key = {_STATEMENT_NUMBER} OR ("
+    f"{_STATEMENT_SUFFIX} GLOB '[0-9][0-9][0-9][0-9]' "
+    f"AND (length({_STATEMENT_NUMBER}) = 4 OR {_STATEMENT_NUMBER} GLOB '*[*X]*') "
+    f"AND substr(m.account_number_key, -4) = {_STATEMENT_SUFFIX} "
+    "AND (SELECT COUNT(*) FROM bank_accounts matched "
+    "WHERE matched.scope_id = b.scope_id AND matched.is_active = 1 "
+    f"AND substr(matched.account_number_key, -4) = {_STATEMENT_SUFFIX}) = 1))"
+)
 _DEFAULT_CURRENCY = "(SELECT json_extract(value_json, '$') FROM application_settings WHERE key = 'default_currency')"
 
 _ROWS = (
@@ -446,6 +458,10 @@ def validate_batch(connection: sqlite3.Connection, scope_id: str, batch_id: str)
     return {
         "batch_id": batch_id,
         "ready": not batch_codes and counts["needs_attention"] == 0,
+        "ready_for_posting": (counts["ready"] > 0 or (counts["posted"] > 0 and counts["needs_attention"] == 0
+            and not (set(batch_codes) & {"files_need_retry", "batch_processing", "files_not_processed", "already_posted"})))
+            and not (set(batch_codes) & {"batch_processing", "files_not_processed", "already_posted"}),
+        "partial_posting": counts["posted"] > 0 and posting is None,
         "counts": counts,
         "batch_findings": [{"code": code, "message": BATCH_FINDINGS[code]} for code in batch_codes],
         "rows": attention,
@@ -512,6 +528,127 @@ def exclude_non_transactions(connection: sqlite3.Connection, scope_id: str, batc
         connection.rollback()
         raise
     return {"batch_id": batch_id, "excluded": len(targets)}
+
+
+def exclude_duplicate_rows(connection: sqlite3.Connection, scope_id: str, batch_id: str) -> dict[str, Any]:
+    """Exclude pending rows the importer exactly matched to another document in the same scope and batch."""
+    _require_batch(connection, scope_id, batch_id)
+    rows = connection.execute(
+        _ROWS + "WHERE b.scope_id=? AND b.id=? AND COALESCE(v.status,'pending')='pending' "
+        "AND EXISTS (SELECT 1 FROM import_record_overlap_candidates c WHERE c.record_id=r.id) "
+        "ORDER BY r.rowid", (scope_id, batch_id)
+    ).fetchall()
+    if rows and rows[0]["batch_status"] == "processing":
+        raise ReviewError(PROCESSING)
+    if posting_summary(connection, scope_id, batch_id):
+        raise ReviewError(BATCH_POSTED)
+    try:
+        for row in rows:
+            connection.execute(
+                "INSERT INTO import_record_reviews(record_id,scope_id,status) VALUES (?,?,'excluded') "
+                "ON CONFLICT(record_id) DO UPDATE SET status='excluded',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                (row["id"], scope_id),
+            )
+            _audit(connection, "staged_row_reviewed", "import_record", row["id"],
+                   {"scope_id": scope_id, "batch_id": batch_id, "changed_fields": ["excluded"],
+                    "account_id": row["o_account_id"], "category_id": row["category_id"],
+                    "tax_category_id": row["tax_category_id"], "status": "excluded",
+                    "overlap_confirmed": bool(row["overlap_confirmed"]),
+                    "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),
+                    "bulk": "exact_duplicate_candidate"})
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    return {"batch_id": batch_id, "excluded": len(rows)}
+
+
+def bulk_exclude_records(connection: sqlite3.Connection, scope_id: str, batch_id: str,
+                         record_ids: list[str], excluded: bool = True) -> dict[str, Any]:
+    """Exclude or include a bounded, explicit selection of pending/excluded rows in one batch."""
+    _require_batch(connection, scope_id, batch_id)
+    ids = list(dict.fromkeys(record_ids))
+    if not ids or len(ids) > 200:
+        raise ReviewError("Select between 1 and 200 rows.")
+    marks = ",".join("?" for _ in ids)
+    rows = connection.execute(
+        _ROWS + f"WHERE b.id=? AND b.scope_id=? AND r.id IN ({marks}) ORDER BY r.rowid",
+        (batch_id, scope_id, *ids),
+    ).fetchall()
+    if len(rows) != len(ids):
+        raise ImportErrorDetail(NOT_FOUND)
+    if any(row["batch_status"] == "processing" for row in rows):
+        raise ReviewError(PROCESSING)
+    if posting_summary(connection, scope_id, batch_id):
+        raise ReviewError(BATCH_POSTED)
+    targets = [row for row in rows if row["review_status"] in (("pending",) if excluded else ("excluded",))]
+    try:
+        for row in targets:
+            connection.execute(
+                "INSERT INTO import_record_reviews(record_id,scope_id,status) VALUES (?,?,?) "
+                "ON CONFLICT(record_id) DO UPDATE SET status=excluded.status,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                (row["id"], scope_id, "excluded" if excluded else "pending"),
+            )
+            _audit(connection, "staged_row_reviewed", "import_record", row["id"],
+                   {"scope_id": scope_id, "batch_id": batch_id, "changed_fields": ["excluded"],
+                    "account_id": row["o_account_id"], "category_id": row["category_id"],
+                    "tax_category_id": row["tax_category_id"], "status": "excluded" if excluded else "pending",
+                    "overlap_confirmed": bool(row["overlap_confirmed"]),
+                    "cross_scope_confirmed": bool(row["cross_scope_confirmed"]), "bulk": "selected_rows"})
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    return {"batch_id": batch_id, "changed": len(targets), "excluded": excluded}
+
+
+def assign_file_account(connection: sqlite3.Connection, scope_id: str, batch_id: str,
+                        batch_file_id: str, account_id: str) -> dict[str, Any]:
+    """Assign one active account to every unposted staged row from one file, preserving other review state."""
+    _require_batch(connection, scope_id, batch_id)
+    file_row = connection.execute(
+        "SELECT b.status FROM import_batch_files f JOIN import_batches b ON b.id=f.batch_id "
+        "WHERE f.id=? AND b.id=? AND b.scope_id=?", (batch_file_id, batch_id, scope_id)
+    ).fetchone()
+    if file_row is None:
+        raise ImportErrorDetail(NOT_FOUND)
+    if file_row["status"] == "processing":
+        raise ReviewError(PROCESSING)
+    if posting_summary(connection, scope_id, batch_id):
+        raise ReviewError(BATCH_POSTED)
+    account = connection.execute(
+        "SELECT is_active FROM bank_accounts WHERE id=? AND scope_id=?", (account_id, scope_id)
+    ).fetchone()
+    if account is None:
+        raise ImportErrorDetail(NOT_FOUND)
+    if not account["is_active"]:
+        raise ReviewError(INACTIVE)
+
+    rows = connection.execute(
+        _ROWS + "WHERE f.id=? AND b.id=? AND b.scope_id=? ORDER BY r.rowid",
+        (batch_file_id, batch_id, scope_id),
+    ).fetchall()
+    targets = [row for row in rows if row["review_status"] != "posted" and row["o_account_id"] != account_id]
+    try:
+        for row in targets:
+            connection.execute(
+                "INSERT INTO import_record_reviews(record_id,scope_id,account_id) VALUES (?,?,?) "
+                "ON CONFLICT(record_id) DO UPDATE SET account_id=excluded.account_id, "
+                "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                (row["id"], scope_id, account_id),
+            )
+            _audit(connection, "staged_row_reviewed", "import_record", row["id"],
+                   {"scope_id": scope_id, "batch_id": batch_id, "changed_fields": ["account_id"],
+                    "account_id": account_id, "category_id": row["category_id"],
+                    "tax_category_id": row["tax_category_id"], "status": row["review_status"],
+                    "overlap_confirmed": bool(row["overlap_confirmed"]),
+                    "cross_scope_confirmed": bool(row["cross_scope_confirmed"]),
+                    "bulk": "file_account_assignment"})
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    return {"batch_id": batch_id, "batch_file_id": batch_file_id, "assigned": len(targets)}
 
 
 def apply_review(connection: sqlite3.Connection, scope_id: str, record_id: str, changes: dict[str, Any]) -> dict[str, Any]:

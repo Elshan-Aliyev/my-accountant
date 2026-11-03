@@ -67,7 +67,40 @@ def test_create_list_get_update_and_deactivate(api):
     assert deactivated.status_code == 200 and deactivated.json()["is_active"] is False
     assert client.get(f"/scopes/{PERSONAL}/accounts/{account['id']}").json()["is_active"] is False
     assert [a["is_active"] for a in client.get(f"/scopes/{PERSONAL}/accounts").json()] == [True, False]  # active first
-    assert client.delete(f"/scopes/{PERSONAL}/accounts/{account['id']}").status_code == 405
+    deleted = client.delete(f"/scopes/{PERSONAL}/accounts/{account['id']}")
+    assert deleted.status_code == 200 and deleted.json() == {"id": account["id"], "scope_id": PERSONAL, "deleted": True}
+    assert [a["id"] for a in client.get(f"/scopes/{PERSONAL}/accounts").json()] == [second["id"]]
+    assert events(db_path, "account_deleted")[-1]["after"] == {"scope_id": PERSONAL, "deleted": True}
+
+
+def test_accounts_with_explicit_staged_assignments_cannot_be_deleted(api):
+    client, db_path = api
+    account = create(client, PERSONAL).json()
+    connection = sqlite3.connect(db_path)
+    connection.execute("INSERT INTO import_batches(id,scope_id,selected_folder,status) VALUES ('staged-batch',?,'/synthetic','completed')", (PERSONAL,))
+    connection.execute("INSERT INTO source_documents(id,scope_id,sha256,file_name,original_path,size_bytes,detected_format) VALUES ('staged-doc',?,?,'statement.csv','/synthetic/statement.csv',1,'csv')", (PERSONAL, "a" * 64))
+    connection.execute("INSERT INTO import_batch_files(id,batch_id,document_id,relative_path,original_path,sha256,detected_format,status,record_count) VALUES ('staged-file','staged-batch','staged-doc','statement.csv','/synthetic/statement.csv',?,'csv','review',1)", ("a" * 64,))
+    connection.execute("INSERT INTO import_records(id,batch_file_id,source_locator,extraction_method,record_json,review_reasons_json) VALUES ('staged-row','staged-file','row:1','csv','{}','[]')")
+    connection.execute("INSERT INTO import_record_reviews(record_id,scope_id,account_id) VALUES ('staged-row',?,?)", (PERSONAL, account["id"]))
+    connection.commit()
+    connection.close()
+
+    before = snapshot(db_path)
+    response = client.delete(f"/scopes/{PERSONAL}/accounts/{account['id']}")
+    assert (response.status_code, response.json()) == (409, {
+        "detail": "This account is referenced by staged or posted transactions and cannot be deleted. Deactivate it instead."
+    })
+    assert snapshot(db_path) == before
+    assert client.post(f"/scopes/{PERSONAL}/accounts/{account['id']}/deactivate").json()["is_active"] is False
+
+
+def test_other_scope_account_cannot_be_deleted(api):
+    client, db_path = api
+    owned = create(client, PERSONAL).json()
+    before = snapshot(db_path)
+    response = client.delete(f"/scopes/{BUSINESS}/accounts/{owned['id']}")
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+    assert snapshot(db_path) == before
 
 
 def test_name_rules_are_per_scope_and_normalised(api):

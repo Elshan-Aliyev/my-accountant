@@ -96,7 +96,8 @@ def test_database_guards_tax_categories(tmp_path, monkeypatch):
     connection.execute("UPDATE tax_categories SET name='HST 13% ON', name_key='hst 13% on' WHERE id='x-p'")  # renaming is fine
     with pytest.raises(sqlite3.IntegrityError, match="scope"):
         connection.execute("UPDATE import_record_reviews SET tax_category_id='x-b' WHERE record_id='r'")
-    connection.execute("UPDATE import_record_reviews SET tax_category_id='x-p' WHERE record_id='r'")
+    with pytest.raises(sqlite3.IntegrityError, match="posted reviews"):
+        connection.execute("UPDATE import_record_reviews SET tax_category_id='x-p' WHERE record_id='r'")
 
 
 def test_recovery_sets_work_on_the_version_8_schema(tmp_path, monkeypatch):

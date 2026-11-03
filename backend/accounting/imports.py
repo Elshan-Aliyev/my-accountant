@@ -246,7 +246,19 @@ def _field_indexes(headers: list[Any]) -> dict[str, Any]:
             result["date"] = index
         if result["source"] is None and name in {"payment source", "account type", "account name", "card name", "payment method", "source"}:
             result["source"] = index
-        if result["account"] is None and name in {"account number", "account identifier", "bank account", "account id", "card number"}:
+        compact = re.sub(r"[^a-z0-9]", "", name)
+        account_name = name in {"account", "acct", "account number", "account identifier", "bank account", "account id", "card number",
+                                "account no", "account no.", "account #", "acct number", "acct no", "acct #"}
+        if not account_name and compact in {"account", "acct", "accountnumber", "accountidentifier", "accountid", "bankaccount",
+                                            "accountno", "accountnum", "acno", "acnumber", "acid", "acidentifier"}:
+            account_name = True
+        if not account_name and compact.startswith("account") and any(token in compact for token in ("number", "no", "id", "identifier")):
+            account_name = True
+        if not account_name and compact.startswith("acct") and any(token in compact for token in ("number", "no", "id", "identifier")):
+            account_name = True
+        if not account_name and compact.startswith("ac") and any(token in compact for token in ("number", "no", "id", "identifier")):
+            account_name = True
+        if result["account"] is None and account_name:
             result["account"] = index
         if any(term in name for term in ("description", "memo", "details", "merchant", "payee", "narration")):
             result["description"].append(index)
@@ -398,13 +410,28 @@ def _parse_xlsx(data: bytes) -> list[dict[str, Any]]:
                 if pending:
                     result.append({"source_locator": f"sheet:{sheet.title}!row:{pending[0][0]}", "extracted_text": " | ".join(str(v) for v in pending[0][1] if v is not None), "extraction_method": "xlsx", "transaction_date": None, "payment_source": None, "description": None, "account_identifier": None, "debit_minor": None, "credit_minor": None, "currency": None, "record_json": json.dumps({"unparsed_header_rows": pending}, ensure_ascii=False, default=str), "review_reasons": ["unrecognized_columns"]})
                 continue
+            statement_account = _xlsx_statement_account(pending[:-1])
             for row_index, row in enumerate(sheet.iter_rows(min_row=header_index + 1, max_row=header_index + MAX_ROWS_PER_SHEET, values_only=True), start=header_index + 1):
                 parsed = _normalize_row(header_row, list(row), f"sheet:{sheet.title}!row:{row_index}", "xlsx")
                 if parsed:
+                    if parsed["account_identifier"] is None:
+                        parsed["account_identifier"] = statement_account
                     result.append(parsed)
     finally:
         workbook.close()
     return result
+
+
+def _xlsx_statement_account(rows: list[tuple[int, tuple[Any, ...]]]) -> str | None:
+    label = re.compile(r"^(?:account|acct|a/c)\s*(?:#|no\.?|number|num)$", re.I)
+    for _, values in rows:
+        for index, value in enumerate(values):
+            if not label.fullmatch(str(value or "").strip()):
+                continue
+            account = next((candidate for candidate in values[index + 1:] if candidate not in (None, "")), None)
+            if account is not None:
+                return str(account).strip() or None
+    return None
 
 
 def _parse_xls(data: bytes) -> list[dict[str, Any]]:
@@ -972,7 +999,10 @@ def reread_scoped_batch(connection: sqlite3.Connection, scope_id: str, batch_id:
     review of them) are replaced in one transaction with its new rows, so a file is never half re-read.
     Duplicate, rejected and failed files are left as they are."""
     _require_batch(connection, scope_id, batch_id)
-    if connection.execute("SELECT 1 FROM import_batch_postings WHERE batch_id = ?", (batch_id,)).fetchone():
+    if connection.execute(
+        "SELECT 1 FROM transactions t JOIN import_records r ON r.id=t.source_record_id "
+        "JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=? LIMIT 1", (batch_id,)
+    ).fetchone():
         raise ImportErrorDetail(REREAD_POSTED)
     batch = connection.execute("SELECT status FROM import_batches WHERE id = ?", (batch_id,)).fetchone()
     claimed = connection.execute("UPDATE import_batches SET status='processing' WHERE id=? AND status=? AND status<>'processing'",
@@ -1070,7 +1100,9 @@ def list_batch_documents(connection: sqlite3.Connection, scope_id: str, batch_id
     _require_batch(connection, scope_id, batch_id)
     rows = connection.execute(
         "SELECT f.id AS batch_file_id,f.relative_path,f.status AS file_status,f.error_code,f.error_message,"
-        "f.record_count,f.duplicate_of,d.id AS document_id,d.file_name,d.sha256,d.detected_format,d.size_bytes,d.page_count "
+        "f.record_count,f.duplicate_of,d.id AS document_id,d.file_name,d.sha256,d.detected_format,d.size_bytes,d.page_count,"
+        "(SELECT r.account_identifier FROM import_records r WHERE r.batch_file_id=f.id AND r.account_identifier IS NOT NULL LIMIT 1) "
+        "AS account_identifier "
         "FROM import_batch_files f JOIN import_batches b ON b.id=f.batch_id "
         "LEFT JOIN source_documents d ON d.id=f.document_id AND d.scope_id=b.scope_id "
         "WHERE f.batch_id=? AND b.scope_id=? ORDER BY f.relative_path", (batch_id, scope_id)

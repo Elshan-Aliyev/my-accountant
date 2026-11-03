@@ -188,6 +188,51 @@ def test_xlsx_rows_are_parsed_with_sheet_and_row_locations(tmp_path):
     assert record["account_identifier"] == "operating"
 
 
+def test_xlsx_account_column_matches_common_excel_variants():
+    row = _normalize_row(
+        ["Date", "Description", "Account #", "Debit CAD", "Credit CAD"],
+        ["2025-04-12", "Office supplies", "TEST-001", "23.45", ""],
+        "sheet:Transactions!row:2",
+        "xlsx",
+    )
+    assert row is not None
+    assert row["account_identifier"] == "TEST-001"
+    assert row["debit_minor"] == 2345
+
+
+def test_xlsx_account_column_matches_ac_no_variant():
+    row = _normalize_row(
+        ["Date", "Description", "A/C No", "Debit CAD", "Credit CAD"],
+        ["2025-04-12", "Office supplies", "TEST-001", "23.45", ""],
+        "sheet:Transactions!row:2",
+        "xlsx",
+    )
+    assert row is not None
+    assert row["account_identifier"] == "TEST-001"
+    assert row["debit_minor"] == 2345
+
+
+def test_xlsx_top_row_account_number_is_carried_to_transaction_rows():
+    from io import BytesIO
+    from openpyxl import Workbook
+    from accounting.imports import _parse_xlsx
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Transactions"
+    sheet["B1"] = "Account #"
+    sheet["C1"] = "7869"
+    sheet.append(["Filter", "Date", "Description", "Sub-description", "Status", "Type of Transaction", "Amount", "Currency"])
+    sheet.append([None, "2026-01-28", "Synthetic shop", None, "Posted", "Purchase", 81.26, "CAD"])
+    data = BytesIO()
+    workbook.save(data)
+
+    rows = _parse_xlsx(data.getvalue())
+    assert len(rows) == 1
+    assert rows[0]["account_identifier"] == "7869"
+    assert rows[0]["source_locator"] == "sheet:Transactions!row:3"
+
+
 def test_pdf_text_rows_are_extracted_without_guessing_multiple_columns():
     rows = _pdf_rows("2025-03-04 Grocery Store 12.34\n2025-03-05 Vendor 5.00 42.00", 2, "pdf_text")
     assert len(rows) == 2

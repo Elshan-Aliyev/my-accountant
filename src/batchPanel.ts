@@ -18,7 +18,7 @@ export function batchPanelPaths(batch: { scope_id: string; id: string }, page: n
   const base = `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}`;
   return {
     documents: `${base}/documents`,
-    records: `${base}/records?page=${page}&page_size=25&review_status=${filter}`,
+    records: `${base}/records?page=${page}&page_size=100&review_status=${filter}`,
     overlaps: `${base}/overlaps`,
     validation: withReadiness ? `${base}/validation` : null,
   };
@@ -43,6 +43,10 @@ export function excludeNonTransactionsPath(batch: BatchRef): string {
   return `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/exclude-non-transactions`;
 }
 
+export function excludeDuplicateRowsPath(batch: BatchRef): string {
+  return `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/exclude-duplicates`;
+}
+
 export function rereadPath(batch: BatchRef): string {
   return `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/reread`;
 }
@@ -54,6 +58,15 @@ export function excludeNonTransactionsLabel(count: number): string {
 export function excludedResultText(count: number): string {
   if (!count) return "No rows needed excluding.";
   return `Excluded ${count} ${count === 1 ? "row that is not a transaction" : "rows that are not transactions"}.`;
+}
+
+export function excludeDuplicateRowsLabel(count: number): string {
+  return count === 1 ? "Exclude the 1 exact duplicate row" : `Exclude all ${count} exact duplicate rows`;
+}
+
+export function duplicateRowsResultText(count: number): string {
+  if (!count) return "No exact duplicate rows needed excluding.";
+  return `Excluded ${count} exact ${count === 1 ? "duplicate row" : "duplicate rows"}.`;
 }
 
 export function rereadConfirmText(): string {

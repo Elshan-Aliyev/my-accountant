@@ -21,7 +21,9 @@ button { cursor: pointer; }
 .sidebar { width: 250px; background: #142d26; color: #dbe8df; display: flex; flex-direction: column; padding: 29px 18px 19px; flex-shrink: 0; }
 .brand-mark { width: 38px; height: 38px; border: 1px solid #699780; border-radius: 12px; color: #adf0c8; display: grid; place-items: center; font-family: Manrope, sans-serif; font-weight: 800; margin: 0 0 13px 11px; }
 .brand-copy { display: flex; flex-direction: column; gap: 3px; padding-left: 11px; }
+.brand-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .brand-copy strong { font: 700 17px 'Segoe UI', sans-serif; color: #fff; }
+.version-pill { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; border: 1px solid #4d7868; background: rgba(139, 203, 167, 0.08); color: #cfe9d9; font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: lowercase; }
 .eyebrow, .nav-label { font-size: 9px; letter-spacing: 1.3px; font-weight: 700; }
 .brand-copy .eyebrow { color: #91ad9e; }
 .sidebar-rule { height: 1px; background: #315047; margin: 28px 8px 27px; }
@@ -175,6 +177,9 @@ a.nav-item { text-decoration: none; }
 .file-list-title span { color: #547963; }
 .file-list { max-height: 178px; overflow-y: auto; }
 .file-row { display: flex; align-items: center; gap: 7px; padding: 8px 0; border-top: 1px solid #f0f3f0; }
+.file-account-assignment { display: flex; flex: 0 1 270px; min-width: 190px; align-items: center; gap: 4px; }
+.file-account-assignment select { flex: 1; min-width: 0; }
+.file-account-assignment button { flex: 0 0 auto; }
 .file-type { flex: 0 0 34px; border: 1px solid #e5ebe5; border-radius: 3px; text-align: center; color: #6c7d72; padding: 4px 2px; font-size: 7px; font-weight: 700; }
 .file-name { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
 .file-name strong { font-size: 9px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -195,8 +200,15 @@ a.nav-item { text-decoration: none; }
 .review-toolbar { display: flex; align-items: center; gap: 8px; margin: 10px 0 7px; color: #77857d; font-size: 9px; }
 .review-toolbar select { border: 1px solid #dfe7e0; border-radius: 4px; background: #fff; color: #425449; padding: 5px 7px; font-size: 9px; }
 .review-toolbar > span { margin-left: auto; }
+.staged-selection-toolbar { display: flex; align-items: center; gap: 8px; padding: 5px 6px; color: #77857d; font-size: 9px; border-bottom: 1px solid #edf1ed; }
+.staged-selection-toolbar label { display: flex; align-items: center; gap: 5px; }
+.staged-selection-toolbar > span { margin-left: auto; }
+.staged-record-line { display: flex; align-items: flex-start; gap: 5px; border-bottom: 1px solid #edf1ed; padding-left: 4px; }
+.staged-record-line > input { flex: 0 0 auto; margin: 13px 0 0; }
+.staged-record-line.selected { background: #f5faf6; }
+.staged-record-line .record-row { flex: 1; min-width: 0; border-bottom: 0; }
 .record-list { border-top: 1px solid #edf1ed; }
-.record-row { width: 100%; display: grid; grid-template-columns: 93px minmax(120px, 1fr) minmax(115px, auto) minmax(100px, .8fr); gap: 10px; align-items: start; text-align: left; border: 0; border-bottom: 1px solid #edf1ed; background: #fff; padding: 10px 6px; color: #2a3a31; }
+.record-row { width: 100%; display: grid; grid-template-columns: 93px minmax(120px, 1fr) minmax(95px, auto) minmax(90px, .8fr) minmax(82px, auto); gap: 10px; align-items: start; text-align: left; border: 0; border-bottom: 1px solid #edf1ed; background: #fff; padding: 10px 6px; color: #2a3a31; }
 .record-row:hover, .record-row.selected { background: #f5faf6; }
 .record-date, .record-amount { font-size: 9px; padding-top: 2px; }
 .record-description { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

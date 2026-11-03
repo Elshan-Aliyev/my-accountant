@@ -9,11 +9,12 @@ import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./setti
 import { entryDetail, filterEntries, merchantListSummary, type MerchantEntry, type MerchantListState } from "./merchantList";
 import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, parserWarningText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
+import packageJson from "../package.json";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
-import { batchPanelPaths, createLatestGuard, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
+import { batchPanelPaths, createLatestGuard, duplicateRowsResultText, excludeDuplicateRowsLabel, excludeDuplicateRowsPath, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, coveredRulesText, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
@@ -50,6 +51,7 @@ type ImportBatch = {
   files?: ImportFile[];
 };
 type StagedRecord = ReviewedRecord & {
+  batch_file_id: string;
   document_id: string;
   file_name: string;
   sha256: string;
@@ -83,6 +85,7 @@ type SourceDocument = {
   record_count: number;
   document_id: string | null;
   file_name: string | null;
+  account_identifier: string | null;
   sha256: string | null;
   detected_format: string | null;
 };
@@ -123,9 +126,13 @@ function App() {
   const [serviceOnline, setServiceOnline] = useState(false);
   const [backendConfig, setBackendConfig] = useState<BackendConfig>({ online: false, base_url: null, token: null, error: "Waiting for the local service." });
   const [documents, setDocuments] = useState<SourceDocument[]>([]);
+  const [fileAccountSelections, setFileAccountSelections] = useState<Record<string, string>>({});
+  const [fileAccountBusy, setFileAccountBusy] = useState("");
+  const [fileAccountMessage, setFileAccountMessage] = useState("");
   const [recordPage, setRecordPage] = useState<RecordPage | null>(null);
   const [recordPageNumber, setRecordPageNumber] = useState(1);
   const [reviewFilter, setReviewFilter] = useState("all");
+  const [selectedStagedIds, setSelectedStagedIds] = useState<Set<string>>(new Set());
   const [overlaps, setOverlaps] = useState<Overlap[]>([]);
   const [selectedRecord, setSelectedRecord] = useState<StagedRecord | null>(null);
   const [busy, setBusy] = useState(false);
@@ -434,6 +441,28 @@ function App() {
       () => request<Account>(backendConfig, `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(account.id)}/deactivate`, { method: "POST" }),
       "Account deactivated.",
     );
+  };
+
+  const deleteAccount = async (account: Account) => {
+    if (!(await ask(`Permanently delete “${account.name}”? Accounts linked to staged or posted transactions cannot be deleted; deactivate those instead.`))) return;
+    const scope = scopeId;
+    setAccountBusy(true);
+    setAccountMessage("");
+    try {
+      await request<{ id: string; scope_id: string; deleted: boolean }>(
+        backendConfig,
+        `/scopes/${encodeURIComponent(scope)}/accounts/${encodeURIComponent(account.id)}`,
+        { method: "DELETE" },
+      );
+      setAccounts((current) => current.scopeId === scope
+        ? { ...current, items: current.items.filter((item) => item.id !== account.id) }
+        : current);
+      setAccountMessage("Account deleted.");
+    } catch (reason) {
+      setAccountMessage(reason instanceof Error ? reason.message : "The account could not be deleted.");
+    } finally {
+      setAccountBusy(false);
+    }
   };
 
   /** Load the batch panel. Readiness (a whole-batch validation) is only fetched on opening and after posting. */
@@ -955,6 +984,7 @@ function App() {
       if (!panelGuard.current.isCurrent(token) || shown.current.scope !== batch.scope_id) return;
       setActiveBatch(batch);
       setReviewFilter("all");
+      setSelectedStagedIds(new Set());
       // Cleared until this batch's own readiness arrives, so the previous batch's never shows here.
       setValidation(null);
       await loadBatchPanel(batch, 1, "all", backendConfig, true);
@@ -966,6 +996,7 @@ function App() {
 
   const changeReviewFilter = async (filter: string) => {
     setReviewFilter(filter);
+    setSelectedStagedIds(new Set());
     if (!activeBatch) return;
     try {
       await loadBatchPanel(activeBatch, 1, filter, backendConfig);
@@ -976,6 +1007,7 @@ function App() {
 
   const changeRecordPage = async (page: number) => {
     if (!activeBatch) return;
+    setSelectedStagedIds(new Set());
     try {
       await loadBatchPanel(activeBatch, page, reviewFilter, backendConfig);
     } catch (reason) {
@@ -1098,6 +1130,71 @@ function App() {
     }
   };
 
+  const excludeAllDuplicateRows = async () => {
+    if (!activeBatch || !activeBatch.overlap_candidate_count) return;
+    const count = activeBatch.overlap_candidate_count;
+    if (!(await ask(`Exclude ${count} exact duplicate ${count === 1 ? "row" : "rows"} from this import? The matching rows in earlier imports are unchanged. This import remains in history, and nothing is posted.`))) return;
+    const batch = activeBatch;
+    setBusy(true);
+    try {
+      const result = await request<{ excluded: number }>(backendConfig, excludeDuplicateRowsPath(batch), { method: "POST" });
+      if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(duplicateRowsResultText(result.excluded));
+      await refresh();
+    } catch (reason) {
+      setPostingMessage(`No duplicates were excluded: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const bulkReviewSelection = async () => {
+    if (!activeBatch || !selectedStagedIds.size) return;
+    const selected = (recordPage?.items ?? []).filter((row) => selectedStagedIds.has(row.id));
+    const include = selected.length > 0 && selected.every((row) => row.review.status === "excluded");
+    const ids = [...selectedStagedIds];
+    if (!(await ask(`${include ? "Include" : "Exclude"} ${ids.length} selected staged ${ids.length === 1 ? "row" : "rows"}? This only changes whether those rows are posted; their extracted values remain in history.`))) return;
+    const batch = activeBatch;
+    setBusy(true);
+    try {
+      const result = await request<{ changed: number; excluded: boolean }>(
+        backendConfig,
+        `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/records/bulk-review`,
+        { method: "PATCH", body: JSON.stringify({ record_ids: ids, excluded: !include }) },
+      );
+      setSelectedStagedIds(new Set());
+      if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) {
+        setPostingMessage(`${include ? "Included" : "Excluded"} ${result.changed} selected ${result.changed === 1 ? "row" : "rows"}.`);
+      }
+    } catch (reason) {
+      setPostingMessage(`No selected rows were changed: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const assignFileAccount = async (file: ImportFile) => {
+    if (!activeBatch) return;
+    const accountId = fileAccountSelections[file.id];
+    const account = visibleAccounts.find((item) => item.id === accountId && item.is_active);
+    if (!account) return setFileAccountMessage("Choose an active account first.");
+    if (!(await ask(`Assign ${account.name} to all ${file.record_count} rows from ${file.relative_path}? Existing account choices for those rows will be replaced. Excluded rows stay excluded. Nothing will be posted.`))) return;
+    const batch = activeBatch;
+    setFileAccountBusy(file.id);
+    setFileAccountMessage("");
+    try {
+      const result = await request<{ assigned: number }>(backendConfig,
+        `/scopes/${encodeURIComponent(batch.scope_id)}/imports/${encodeURIComponent(batch.id)}/files/${encodeURIComponent(file.id)}/account`,
+        { method: "PATCH", body: JSON.stringify({ account_id: account.id }) });
+      if (shown.current.scope !== batch.scope_id || shown.current.batch !== batch.id) return;
+      await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true);
+      setFileAccountMessage(`Assigned ${account.name} to ${result.assigned} rows from ${file.relative_path}.`);
+    } catch (reason) {
+      setFileAccountMessage(`No rows were changed: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setFileAccountBusy("");
+    }
+  };
+
   const changeScope = (nextScope: string) => {
     // Nothing from the previous scope stays on screen; the history loader reloads for the new scope.
     panelGuard.current.invalidate();
@@ -1109,6 +1206,7 @@ function App() {
     setRecordPage(null);
     setOverlaps([]);
     setSelectedRecord(null);
+    setSelectedStagedIds(new Set());
     setNotice("");
     setError("");
     setEditing(null);
@@ -1249,6 +1347,7 @@ function App() {
   const visibleTransfers = transferView.scopeId === scopeId ? transferView : { scopeId, data: null, loading: true, error: "" };
   const transferStatusText = serviceOnline ? transfersStatus(visibleTransfers) : "Connect to the local service to see transfers.";
   const summaryMessage = serviceOnline ? summaryStatus(visibleSummary) : "Connect to the local service to see the summary.";
+  const appVersion = `v${packageJson.version}`;
 
   return (
     <div className="app-shell">
@@ -1256,7 +1355,10 @@ function App() {
         <div className="brand-mark" aria-hidden="true"><span>A</span></div>
         <div className="brand-copy">
           <span className="eyebrow">ACCOUNTING</span>
-          <strong>Intelligence</strong>
+          <div className="brand-title-row">
+            <strong>Intelligence</strong>
+            <span className="version-pill">{appVersion}</span>
+          </div>
         </div>
         <div className="sidebar-rule" />
         <div className="nav-label">WORKSPACE</div>
@@ -1345,6 +1447,7 @@ function App() {
                       <span className={`status-pill ${account.is_active ? "status-completed" : "status-rejected"}`}>{account.is_active ? "Active" : "Inactive"}</span>
                       {account.is_active && <button className="subtle-button" onClick={() => setEditing({ id: account.id, name: account.name, account_type: account.account_type, account_number: account.account_number ?? "" })} disabled={accountBusy}>Edit</button>}
                       {account.is_active && <button className="subtle-button" onClick={() => void deactivateAccount(account)} disabled={accountBusy}>Deactivate</button>}
+                      <button className="subtle-button" onClick={() => void deleteAccount(account)} disabled={accountBusy}>Delete</button>
                     </>
                   )}
                 </div>
@@ -1599,8 +1702,10 @@ function App() {
                     </div>
                     {validation?.posting
                       ? <div className="staging-notice posted-notice"><span>✓</span> Posted to the ledger on {new Date(validation.posting.posted_at).toLocaleString()}: {validation.posting.posted_count} transactions{validation.posting.excluded_count ? `, ${validation.posting.excluded_count} excluded rows not posted` : ""}.</div>
+                      : validation?.partial_posting
+                        ? <div className="staging-notice"><span>◌</span> Partially posted: {validation.counts.posted} ready rows are in the ledger. Unresolved rows remain staged and editable.</div>
                       : <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing in this import has been posted to accounting transactions yet.</div>}
-                    {validation && !validation.posting && (
+                    {validation && !validation.posting && !validation.partial_posting && (
                       <div className="retry-row"><span>Rows read badly? The importer may read these files better now; reading them again replaces this import's rows.</span><button className="subtle-button" onClick={() => void rereadImport()} disabled={busy || reviewBusy || postingInFlight}>Read this import again</button></div>
                     )}
                     {!!activeBatch.retryable_file_count && (
@@ -1611,21 +1716,25 @@ function App() {
                       {(activeBatch.files ?? []).map((file) => (
                         <div className="file-row" key={file.id}>
                           <span className="file-type">{file.detected_format?.toUpperCase() ?? "FILE"}</span>
-                          <span className="file-name"><strong>{file.relative_path}</strong>{file.record_count > 0 && <small>{file.record_count} staged rows</small>}{documents.find((document) => document.batch_file_id === file.id)?.sha256 && <small>SHA-256: {documents.find((document) => document.batch_file_id === file.id)?.sha256}</small>}{file.error_code && <small className="file-error">{file.error_message ?? file.error_code.replace(/_/g, " ")}</small>}</span>
+                          <span className="file-name"><strong>{file.relative_path}</strong>{file.record_count > 0 && <small>{file.record_count} staged rows</small>}{documents.find((document) => document.batch_file_id === file.id)?.account_identifier && <small>Statement account: {documents.find((document) => document.batch_file_id === file.id)?.account_identifier}</small>}{documents.find((document) => document.batch_file_id === file.id)?.sha256 && <small>SHA-256: {documents.find((document) => document.batch_file_id === file.id)?.sha256}</small>}{file.error_code && <small className="file-error">{file.error_message ?? file.error_code.replace(/_/g, " ")}</small>}</span>
+                          {file.record_count > 0 && !validation?.posting && <div className="file-account-assignment"><select aria-label={`Account for ${file.relative_path}`} value={fileAccountSelections[file.id] ?? ""} disabled={busy || reviewBusy || postingInFlight || !!fileAccountBusy || activeBatch.status === "processing"} onChange={(event) => setFileAccountSelections({ ...fileAccountSelections, [file.id]: event.target.value })}><option value="">Assign account to file…</option>{visibleAccounts.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name} ({item.currency})</option>)}</select><button className="subtle-button" onClick={() => void assignFileAccount(file)} disabled={!fileAccountSelections[file.id] || busy || reviewBusy || postingInFlight || !!fileAccountBusy || activeBatch.status === "processing"}>{fileAccountBusy === file.id ? "Assigning…" : "Apply to rows"}</button></div>}
                           <span className={`status-pill status-${file.status}`}>{file.status}</span>
                         </div>
                       ))}
                       {!activeBatch.files?.length && <div className="detail-empty">No document details available.</div>}
                     </div>
+                    {fileAccountMessage && <div className="notice account-notice">{fileAccountMessage}</div>}
                     <div className="review-section">
-                      <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className={validation?.posting ? "posted-pill" : "not-posted-pill"}>{validation?.posting ? "POSTED" : "NOT POSTED"}</span></div>
-                      <div className="review-toolbar"><label htmlFor="review-filter">Show rows</label><select id="review-filter" value={reviewFilter} onChange={(event) => void changeReviewFilter(event.target.value)}><option value="all">All rows</option><option value="needs_review">Needs review</option><option value="clear">No parser warnings</option></select><span>{recordPage?.total ?? 0} rows</span></div>
+                      <div className="review-section-heading"><div><span className="eyebrow">REVIEW QUEUE</span><h3>Staged extraction rows</h3></div><span className={validation?.posting ? "posted-pill" : "not-posted-pill"}>{validation?.posting ? "POSTED" : validation?.partial_posting ? "PARTIALLY POSTED" : "NOT POSTED"}</span></div>
+                      <div className="review-toolbar"><label htmlFor="review-filter">Show rows</label><select id="review-filter" value={reviewFilter} onChange={(event) => void changeReviewFilter(event.target.value)}><option value="all">All rows</option><option value="ready">Ready to post</option><option value="attention">Needs attention</option><option value="duplicates">Exact duplicates</option><option value="excluded">Excluded</option><option value="posted">Posted</option><option value="needs_review">Parser warnings</option><option value="clear">No parser warnings</option></select><span>{recordPage?.total ?? 0} rows</span></div>
                       <div className="readiness-bar">
                         <button className="subtle-button" onClick={() => void checkReadiness()} disabled={busy || reviewBusy || postingInFlight}>Check readiness</button>
-                        {!validation?.posting && <button className="primary-button" onClick={() => void postBatch()} disabled={busy || reviewBusy || !canPost(validation, postingInFlight)}>{postingInFlight ? <><span className="spinner" /> Posting…</> : "Post to ledger"}</button>}
+                        {!validation?.posting && <button className="primary-button" onClick={() => void postBatch()} disabled={busy || reviewBusy || !canPost(validation, postingInFlight)}>{postingInFlight ? <><span className="spinner" /> Posting…</> : validation?.counts.needs_attention ? `Post ${validation.counts.ready} ready rows` : validation?.partial_posting ? `Post ${validation.counts.ready} remaining rows` : "Post to ledger"}</button>}
                         {!validation?.posting && !!validation?.not_a_transaction_count && <button className="subtle-button" onClick={() => void excludeAllNonTransactions()} disabled={busy || reviewBusy || postingInFlight}>{excludeNonTransactionsLabel(validation.not_a_transaction_count)}</button>}
-                        {validation && <span className={validation.posting ? "readiness-posted" : validation.ready ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
+                        {!validation?.posting && !!activeBatch.overlap_candidate_count && <button className="subtle-button" onClick={() => void excludeAllDuplicateRows()} disabled={busy || reviewBusy || postingInFlight || activeBatch.status === "processing"}>{excludeDuplicateRowsLabel(activeBatch.overlap_candidate_count)}</button>}
+                        {validation && <span className={validation.posting ? "readiness-posted" : validation.ready || validation.ready_for_posting ? "readiness-ok" : "readiness-blocked"}>{summarizeValidation(validation)}</span>}
                       </div>
+                      {!!recordPage?.items.length && !validation?.posting && <div className="staged-selection-toolbar"><label><input type="checkbox" checked={recordPage.items.every((row) => selectedStagedIds.has(row.id))} onChange={(event) => setSelectedStagedIds((current) => { const next = new Set(current); for (const row of recordPage.items) event.target.checked ? next.add(row.id) : next.delete(row.id); return next; })} /> Select this page</label><span>{selectedStagedIds.size} selected</span><button className="subtle-button" onClick={() => void bulkReviewSelection()} disabled={!selectedStagedIds.size || busy || reviewBusy || postingInFlight}>{recordPage.items.filter((row) => selectedStagedIds.has(row.id)).length > 0 && recordPage.items.filter((row) => selectedStagedIds.has(row.id)).every((row) => row.review.status === "excluded") ? "Include selected" : "Exclude selected"}</button><button className="subtle-button" onClick={() => setSelectedStagedIds(new Set())} disabled={!selectedStagedIds.size}>Clear</button></div>}
                       {postingMessage && <div className="notice account-notice">{postingMessage}</div>}
                       {postingProblems.length > 0 && (
                         <ul className="readiness-list">
@@ -1647,13 +1756,16 @@ function App() {
                           const isDebit = record.debit_minor !== null;
                           const minor = record.debit_minor ?? record.credit_minor;
                           const amount = minor === null ? "Amount unresolved" : `${isDebit ? "−" : "+"}${(minor / 100).toFixed(2)} ${record.effective.currency ?? "currency unknown"}`;
-                          return <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} key={record.id} onClick={() => void openRecord(record.id)}>
-                            <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
-                            <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)} · {taxSummary(record.tax)}</small></span>
-                            <span className="record-amount">{amount}</span>
-                            <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{parserWarningText(record)}</span>
-                            <span className={`review-badge ${record.review.status === "excluded" ? "clear-review" : record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
-                          </button>;
+                          return <div className={`staged-record-line ${selectedStagedIds.has(record.id) ? "selected" : ""}`} key={record.id}>
+                            <input type="checkbox" aria-label={`Select staged row ${record.source_locator}`} checked={selectedStagedIds.has(record.id)} disabled={record.review.status === "posted" || busy || reviewBusy || postingInFlight} onChange={(event) => setSelectedStagedIds((current) => { const next = new Set(current); event.target.checked ? next.add(record.id) : next.delete(record.id); return next; })} />
+                            <button className={`record-row ${selectedRecord?.id === record.id ? "selected" : ""}`} onClick={() => void openRecord(record.id)}>
+                              <span className="record-date">{record.transaction_date ?? "Date unresolved"}</span>
+                              <span className="record-description"><strong>{record.description ?? "Description unavailable"}</strong><small>{record.file_name} · {record.source_locator} · {record.review.account_name ?? "No account"} · {categoryLabel(record.category)} · {taxSummary(record.tax)}</small></span>
+                              <span className="record-amount">{amount}</span>
+                              <span className={`review-badge ${record.needs_review ? "needs-review" : "clear-review"}`}>{parserWarningText(record)}</span>
+                              <span className={`review-badge ${record.review.status === "excluded" || record.review.status === "posted" || record.eligible ? "clear-review" : "needs-review"}`}>{record.review.status === "excluded" ? "Excluded" : record.review.status === "posted" ? "Posted" : record.eligible ? "Ready" : `${record.findings.length} to resolve`}</span>
+                            </button>
+                          </div>;
                         })}
                         {!recordPage?.items.length && <div className="detail-empty">No staged rows match this filter.</div>}
                       </div>
@@ -1696,7 +1808,7 @@ function App() {
                           {selectedRecord.findings.some((finding) => finding.code === "currency_missing") && !defaultCurrency && <p className="review-hint">The file states no currency and the row has no account with one. Choose it here for this row, give the row an account (its currency is used), or <a href={settingsHash("preferences")}>set a default currency</a> for all such rows.</p>}
                           {selectedRecord.account_identifier && !selectedRecord.review.account_source && !locked && !accountWithNumber(visibleAccounts, selectedRecord.account_identifier) && (
                             <div className="row-account" role="group" aria-label="Account printed on this statement">
-                              <p className="review-hint"><strong>Account number on the statement: {selectedRecord.account_identifier}</strong>. No registered account has this number. Register it, or add the number to an existing account; every row printed with it is then matched.</p>
+                              <p className="review-hint"><strong>Statement account: {selectedRecord.account_identifier}</strong>. This statement identifier does not exactly match a registered account number. Use the source-file account selector above to assign the correct account to its rows.</p>
                               <div className="account-form">
                                 <label>Add to existing account<select value={rowAccount.link_to} onChange={(event) => setRowAccount({ ...rowAccount, link_to: event.target.value })}>
                                   <option value="">No, register a new account</option>

@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -857,6 +857,58 @@ def _migration_12(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[12] = _migration_12
+
+
+def _migration_13(connection: sqlite3.Connection) -> None:
+    """Allow deletion of unused bank accounts; foreign keys still protect staged and posted history."""
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        DROP TRIGGER bank_accounts_no_delete;
+        """
+    )
+
+
+_MIGRATIONS[13] = _migration_13
+
+
+def _migration_14(connection: sqlite3.Connection) -> None:
+    """Allow unresolved rows to remain reviewable after ready rows are posted individually."""
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        DROP TRIGGER import_record_reviews_frozen_update;
+        DROP TRIGGER import_record_reviews_frozen_insert;
+
+        CREATE TRIGGER import_record_reviews_frozen_update BEFORE UPDATE ON import_record_reviews
+        BEGIN
+            SELECT RAISE(ABORT, 'review scope cannot be changed') WHERE NEW.scope_id IS NOT OLD.scope_id;
+            SELECT RAISE(ABORT, 'tax category scope must match review scope')
+            WHERE NEW.tax_category_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM tax_categories tc WHERE tc.id=NEW.tax_category_id AND tc.scope_id=NEW.scope_id);
+            SELECT RAISE(ABORT, 'posted reviews cannot be changed')
+            WHERE OLD.status = 'posted' OR EXISTS (
+                SELECT 1 FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id
+                JOIN import_batch_postings p ON p.batch_id = f.batch_id WHERE r.id = OLD.record_id) OR (
+                NEW.record_id IS OLD.record_id AND NEW.scope_id IS OLD.scope_id
+                AND EXISTS (SELECT 1 FROM transactions t WHERE t.source_record_id = OLD.record_id)
+                AND NOT (OLD.status = 'pending' AND NEW.status = 'posted'
+                    AND OLD.account_id IS NEW.account_id AND OLD.category_id IS NEW.category_id
+                    AND OLD.tax_category_id IS NEW.tax_category_id AND OLD.transaction_date IS NEW.transaction_date
+                    AND OLD.description IS NEW.description AND OLD.direction IS NEW.direction
+                    AND OLD.amount_minor IS NEW.amount_minor AND OLD.currency IS NEW.currency
+                    AND OLD.overlap_confirmed IS NEW.overlap_confirmed
+                    AND OLD.cross_scope_confirmed IS NEW.cross_scope_confirmed AND OLD.created_at IS NEW.created_at));
+        END;
+        CREATE TRIGGER import_record_reviews_frozen_insert BEFORE INSERT ON import_record_reviews
+        WHEN EXISTS (SELECT 1 FROM transactions t WHERE t.source_record_id = NEW.record_id) OR EXISTS (
+            SELECT 1 FROM import_records r JOIN import_batch_files f ON f.id = r.batch_file_id
+            JOIN import_batch_postings p ON p.batch_id = f.batch_id WHERE r.id = NEW.record_id) BEGIN
+            SELECT RAISE(ABORT, 'posted reviews cannot be changed');
+        END;
+        """
+    )
+
+
+_MIGRATIONS[14] = _migration_14
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

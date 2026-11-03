@@ -1,8 +1,8 @@
 """Scope-owned financial accounts (chequing, savings, credit card, cash, other).
 
-An account belongs to exactly one accounting scope for its whole life: its scope cannot change and it is
-deactivated rather than deleted, so its ID is never reused and existing transaction references stay valid.
-Every lookup is resolved within the requested scope; an ID from another scope behaves exactly like one
+An account belongs to exactly one accounting scope for its whole life: its scope cannot change. Unused accounts
+may be deleted; accounts referenced by staged or posted transactions are deactivated instead so history remains
+valid. Every lookup is resolved within the requested scope; an ID from another scope behaves exactly like one
 that does not exist. An optional account number, as printed on statements, lets staged rows that carry the same
 number be matched to the account; it is unique within a scope. Audit events record the scope, type, currency and
 status, never the account name or number.
@@ -30,6 +30,7 @@ NOT_FOUND = "Account not found"
 DUPLICATE_NAME = "An account with this name already exists in this accounting scope."
 CURRENCY_LOCKED = "The currency of an account that is already in use cannot be changed."
 DUPLICATE_NUMBER = "Another account in this accounting scope already has this account number."
+DELETE_REFERENCED = "This account is referenced by staged or posted transactions and cannot be deleted. Deactivate it instead."
 
 
 class AccountError(ValueError):
@@ -177,3 +178,26 @@ def deactivate_account(connection: sqlite3.Connection, scope_id: str, account_id
         connection.rollback()
         raise
     return get_account(connection, scope_id, account_id)
+
+
+def delete_account(connection: sqlite3.Connection, scope_id: str, account_id: str) -> dict[str, Any]:
+    """Permanently remove an account only when no staged or posted transaction references it."""
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row = _row(connection, scope_id, account_id)
+        referenced = connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM transactions WHERE account_id=? AND scope_id=?) "
+            "OR EXISTS(SELECT 1 FROM import_record_reviews WHERE account_id=? AND scope_id=?)",
+            (account_id, scope_id, account_id, scope_id),
+        ).fetchone()[0]
+        if referenced:
+            raise AccountError(DELETE_REFERENCED, 409)
+        connection.execute("DELETE FROM bank_accounts WHERE id=? AND scope_id=?", (account_id, scope_id))
+        _audit(connection, "account_deleted", account_id,
+               {"scope_id": scope_id, "deleted": True},
+               before={"account_type": row["account_type"], "currency": row["currency"], "is_active": bool(row["is_active"])})
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    return {"id": account_id, "scope_id": scope_id, "deleted": True}

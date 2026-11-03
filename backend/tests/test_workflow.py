@@ -140,7 +140,7 @@ def test_missing_evidence_blocks_posting_with_a_readable_reason(api):
     assert client.get(f"/scopes/{BUSINESS}/transactions").json()["total"] == 0
 
 
-def test_an_unresolved_duplicate_blocks_until_confirmed_or_excluded(api):
+def test_ready_rows_post_while_an_unresolved_duplicate_remains_staged(api):
     client, first, operating, rows = workflow_batch(api)
     for row in rows:
         patch(client, BUSINESS, row["id"], {"account_id": operating["id"]})
@@ -150,12 +150,16 @@ def test_an_unresolved_duplicate_blocks_until_confirmed_or_excluded(api):
     duplicate, new = client.get(f"/scopes/{BUSINESS}/imports/{overlapping['id']}/records").json()["items"]
     for row in (duplicate, new):
         patch(client, BUSINESS, row["id"], {"account_id": operating["id"]})
-    blocked = post(client, BUSINESS, overlapping["id"])
-    assert blocked.status_code == 409
-    assert [r["record_id"] for r in blocked.json()["detail"]["rows"]] == [duplicate["id"]]
-    patch(client, BUSINESS, duplicate["id"], {"excluded": True})  # it is the same fee as last statement
-    result = post(client, BUSINESS, overlapping["id"]).json()
-    assert (result["posted_count"], result["excluded_count"]) == (1, 1)
+    partial = post(client, BUSINESS, overlapping["id"])
+    assert partial.status_code == 200 and partial.json()["status"] == "partial"
+    assert partial.json()["posted_count"] == 1 and partial.json()["remaining_count"] == 1
+    staged = client.get(f"/scopes/{BUSINESS}/imports/{overlapping['id']}/records").json()["items"]
+    assert next(row for row in staged if row["id"] == duplicate["id"])["review"]["status"] == "pending"
+    assert next(row for row in staged if row["id"] == new["id"])["review"]["status"] == "posted"
+    assert client.get(f"/scopes/{BUSINESS}/transactions").json()["total"] == 5
+    patch(client, BUSINESS, duplicate["id"], {"excluded": True})  # same fee as earlier statement
+    final = post(client, BUSINESS, overlapping["id"]).json()
+    assert final["status"] == "posted" and final["posted_count"] == 1 and final["excluded_count"] == 1
     assert client.get(f"/scopes/{BUSINESS}/transactions").json()["total"] == 5
 
 

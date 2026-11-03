@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { batchPanelPaths, createLatestGuard, excludeNonTransactionsLabel, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadResultText, rereadPath, excludeNonTransactionsPath } from "../../src/batchPanel.ts";
+import { batchPanelPaths, createLatestGuard, duplicateRowsResultText, excludeDuplicateRowsLabel, excludeDuplicateRowsPath, excludeNonTransactionsLabel, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadResultText, rereadPath, excludeNonTransactionsPath } from "../../src/batchPanel.ts";
 
 test("only the newest batch-panel load may update the screen", () => {
   const guard = createLatestGuard();
@@ -18,11 +18,11 @@ test("opening a batch loads its readiness; paging and filtering do not re-run va
   const batch = { scope_id: "default-business", id: "b 1" };
   const base = "/scopes/default-business/imports/b%201";
   assert.deepEqual(batchPanelPaths(batch, 1, "all", true), {
-    documents: `${base}/documents`, records: `${base}/records?page=1&page_size=25&review_status=all`,
+    documents: `${base}/documents`, records: `${base}/records?page=1&page_size=100&review_status=all`,
     overlaps: `${base}/overlaps`, validation: `${base}/validation`,
   });
   assert.deepEqual(batchPanelPaths(batch, 3, "needs_review", false), {
-    documents: `${base}/documents`, records: `${base}/records?page=3&page_size=25&review_status=needs_review`,
+    documents: `${base}/documents`, records: `${base}/records?page=3&page_size=100&review_status=needs_review`,
     overlaps: `${base}/overlaps`, validation: null,
   });
 });
@@ -43,6 +43,15 @@ test("excluding every non-transaction row is one action, labelled with its count
   assert.equal(excludeNonTransactionsPath({ scope_id: "a b", id: "x" }), "/scopes/a%20b/imports/x/exclude-non-transactions");
   assert.equal(excludedResultText(6), "Excluded 6 rows that are not transactions.");
   assert.equal(excludedResultText(0), "No rows needed excluding.");
+});
+
+test("exact duplicate rows have a scoped bulk-exclusion action", () => {
+  assert.equal(excludeDuplicateRowsPath({ scope_id: "personal scope", id: "batch/one" }),
+    "/scopes/personal%20scope/imports/batch%2Fone/exclude-duplicates");
+  assert.equal(excludeDuplicateRowsLabel(1), "Exclude the 1 exact duplicate row");
+  assert.equal(excludeDuplicateRowsLabel(4), "Exclude all 4 exact duplicate rows");
+  assert.equal(duplicateRowsResultText(4), "Excluded 4 exact duplicate rows.");
+  assert.equal(duplicateRowsResultText(0), "No exact duplicate rows needed excluding.");
 });
 
 test("reading an import again says what is replaced, and what came out", () => {

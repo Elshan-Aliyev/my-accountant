@@ -74,6 +74,71 @@ def test_matching_ignores_spaces_dashes_and_case(api, entered):
     assert all(row["review"]["account_id"] == card["id"] for row in records(client, PERSONAL, batch["id"]))
 
 
+def test_four_digit_statement_suffix_matches_one_active_account(api):
+    client, _, _ = api
+    batch = import_csv(
+        api,
+        PERSONAL,
+        "Date,Description,Account #,Debit CAD,Credit CAD\n"
+        "2026-03-04,Synthetic Suffix Match,7869,12.00,\n",
+    )
+    card = register(client, PERSONAL, name="Synthetic Scotia", number="4532 10XX XXXX 7869").json()
+    row = records(client, PERSONAL, batch["id"])[0]
+
+    assert row["review"]["account_id"] == card["id"]
+    assert row["review"]["account_source"] == "statement"
+
+
+def test_masked_statement_number_suffix_matches_one_active_account(api):
+    client, _, _ = api
+    batch = import_csv(
+        api,
+        PERSONAL,
+        "Date,Description,Account #,Debit CAD,Credit CAD\n"
+        "2026-03-04,Synthetic Masked Suffix,**** **** **** 7869,12.00,\n",
+    )
+    card = register(client, PERSONAL, name="Synthetic Scotia", number="4532 10XX XXXX 7869").json()
+    row = records(client, PERSONAL, batch["id"])[0]
+
+    assert row["account_identifier"] == "**** **** **** 7869"
+    assert row["review"]["account_id"] == card["id"]
+    assert row["review"]["account_source"] == "statement"
+
+
+def test_four_digit_suffix_does_not_match_multiple_active_accounts(api):
+    client, _, _ = api
+    batch = import_csv(
+        api,
+        PERSONAL,
+        "Date,Description,Account #,Debit CAD,Credit CAD\n"
+        "2026-03-04,Synthetic Ambiguous Suffix,7869,12.00,\n",
+    )
+    register(client, PERSONAL, name="Synthetic Scotia One", number="4532 10XX XXXX 7869")
+    register(client, PERSONAL, name="Synthetic Scotia Two", number="5412 34XX XXXX 7869")
+    row = records(client, PERSONAL, batch["id"])[0]
+
+    assert row["review"]["account_id"] is None
+    assert row["review"]["account_source"] is None
+    assert "account_missing" in codes(row)
+
+
+def test_masked_statement_suffix_does_not_match_multiple_active_accounts(api):
+    client, _, _ = api
+    batch = import_csv(
+        api,
+        PERSONAL,
+        "Date,Description,Account #,Debit CAD,Credit CAD\n"
+        "2026-03-04,Synthetic Ambiguous Masked Suffix,**** **** **** 7869,12.00,\n",
+    )
+    register(client, PERSONAL, name="Synthetic Scotia One", number="4532 10XX XXXX 7869")
+    register(client, PERSONAL, name="Synthetic Scotia Two", number="5412 34XX XXXX 7869")
+    row = records(client, PERSONAL, batch["id"])[0]
+
+    assert row["review"]["account_id"] is None
+    assert row["review"]["account_source"] is None
+    assert "account_missing" in codes(row)
+
+
 def test_a_different_number_does_not_match(api):
     client, _, _ = api
     batch = import_csv(api, PERSONAL, OTHER_NUMBER)
@@ -147,12 +212,31 @@ def test_audit_never_holds_the_account_number(api):
     assert audit(db_path, "account_updated")[-1]["changed_fields"] == ["account_number"]
 
 
-def test_an_inactive_matched_account_blocks_the_row(api):
+def test_an_inactive_matched_account_is_not_selected_for_the_row(api):
     client, _, _ = api
     batch = import_csv(api, PERSONAL, NO_CURRENCY)
     card = register(client, PERSONAL).json()
     client.post(f"/scopes/{PERSONAL}/accounts/{card['id']}/deactivate")
-    assert all("account_inactive" in codes(row) for row in records(client, PERSONAL, batch["id"]))
+    for row in records(client, PERSONAL, batch["id"]):
+        assert row["review"]["account_id"] is None
+        assert row["review"]["account_source"] is None
+        assert "account_missing" in codes(row)
+
+
+def test_an_inactive_account_can_be_deleted_when_only_implicitly_matched(api):
+    client, _, _ = api
+    batch = import_csv(api, PERSONAL, NO_CURRENCY)
+    card = register(client, PERSONAL).json()
+    client.post(f"/scopes/{PERSONAL}/accounts/{card['id']}/deactivate")
+
+    deleted = client.delete(f"/scopes/{PERSONAL}/accounts/{card['id']}")
+
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    for row in records(client, PERSONAL, batch["id"]):
+        assert row["review"]["account_id"] is None
+        assert row["review"]["account_source"] is None
+        assert "account_missing" in codes(row)
 
 
 # --- default currency ----------------------------------------------------------------------------------------

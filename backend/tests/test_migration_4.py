@@ -58,7 +58,8 @@ def test_fresh_database_reaches_version_4_with_account_model():
     fks = connection.execute("PRAGMA foreign_key_list(transactions)").fetchall()
     assert any(fk[2] == "bank_accounts" and fk[3] == "scope_id" for fk in fks)  # composite (account_id, scope_id)
     names = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE tbl_name='bank_accounts'")}
-    assert {"bank_accounts_scope_immutable", "bank_accounts_no_delete", "accounts_scope_idx"} <= names
+    assert {"bank_accounts_scope_immutable", "accounts_scope_idx"} <= names
+    assert "bank_accounts_no_delete" not in names
     assert connection.execute("SELECT COUNT(*) FROM bank_accounts").fetchone()[0] == 0  # nothing invented
     assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
@@ -145,7 +146,8 @@ def test_database_enforces_account_ownership_and_lifecycle():
         connection.execute("UPDATE bank_accounts SET is_active=2 WHERE id='p1'")
     with pytest.raises(sqlite3.IntegrityError, match="scope"):
         connection.execute("UPDATE bank_accounts SET scope_id=? WHERE id='p1'", (BUSINESS,))
-    with pytest.raises(sqlite3.IntegrityError, match="deactivated"):
+    connection.execute("INSERT INTO transactions(id,scope_id,account_id) VALUES ('t0',?, 'p1')", (PERSONAL,))
+    with pytest.raises(sqlite3.IntegrityError):
         connection.execute("DELETE FROM bank_accounts WHERE id='p1'")
     with pytest.raises(sqlite3.IntegrityError):  # a Business transaction cannot use a Personal account
         connection.execute("INSERT INTO transactions(id,scope_id,account_id) VALUES ('t1',?, 'p1')", (BUSINESS,))

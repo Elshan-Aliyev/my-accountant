@@ -48,6 +48,8 @@ export type ReviewedRecord = {
 export type ValidationResult = {
   batch_id: string;
   ready: boolean;
+  ready_for_posting?: boolean;
+  partial_posting?: boolean;
   counts: { rows: number; excluded: number; posted: number; ready: number; needs_attention: number };
   batch_findings: { code: string; message: string }[];
   rows: { record_id: string; source_locator: string; findings: Finding[] }[];
@@ -180,10 +182,14 @@ export function summarizeValidation(result: ValidationResult): string {
   const { counts } = result;
   if (result.posting) return `Posted: ${postedCounts(result.posting)}.`;
   const excluded = counts.excluded ? ` (${counts.excluded} excluded)` : "";
+  const batchMessages = result.batch_findings.map((finding) => finding.message).join(" ");
+  const attention = `${counts.needs_attention} ${counts.needs_attention === 1 ? "row needs" : "rows need"} attention`;
+  if (result.partial_posting) return `${counts.posted} posted. ${counts.ready} ready to post; ${attention}${excluded}.${batchMessages ? ` ${batchMessages}` : ""}`;
   if (result.ready) return `Ready for posting: ${counts.ready} ${counts.ready === 1 ? "row" : "rows"}${excluded}.`;
+  if (counts.ready) return `${counts.ready} ready to post; ${attention}${excluded}.${batchMessages ? ` ${batchMessages}` : ""}`;
   const parts = [];
   if (counts.needs_attention) parts.push(`${counts.needs_attention} ${counts.needs_attention === 1 ? "row needs" : "rows need"} attention.`);
-  parts.push(...result.batch_findings.map((finding) => finding.message));
+  if (batchMessages) parts.push(batchMessages);
   return `Not ready: ${parts.join(" ")}`;
 }
 

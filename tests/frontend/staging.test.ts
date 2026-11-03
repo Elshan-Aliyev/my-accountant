@@ -59,7 +59,9 @@ test("readiness summary reflects the validation result", () => {
   assert.equal(summarizeValidation(ready), "Ready for posting: 2 rows (1 excluded).");
   const blocked: ValidationResult = { ...ready, ready: false, counts: { ...ready.counts, ready: 1, needs_attention: 1 },
     batch_findings: [{ code: "files_need_retry", message: "Some files in this import failed. Retry or review them first." }] };
-  assert.equal(summarizeValidation(blocked), "Not ready: 1 row needs attention. Some files in this import failed. Retry or review them first.");
+  assert.equal(summarizeValidation(blocked), "1 ready to post; 1 row needs attention (1 excluded). Some files in this import failed. Retry or review them first.");
+  const partial: ValidationResult = { ...blocked, partial_posting: true, counts: { ...blocked.counts, posted: 3 } };
+  assert.equal(summarizeValidation(partial), "3 posted. 1 ready to post; 1 row needs attention (1 excluded). Some files in this import failed. Retry or review them first.");
 });
 
 test("a saved row updates only the page it belongs to", () => {

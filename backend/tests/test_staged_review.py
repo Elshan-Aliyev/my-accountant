@@ -80,10 +80,87 @@ def test_assigning_an_account_makes_clean_rows_ready(api):
         assert response.json()["review"]["account_name"] == "Synthetic Chequing"
         assert response.json()["eligible"] is True and response.json()["findings"] == []
     after = validation(client, PERSONAL, batch["id"])
-    assert after == {"batch_id": batch["id"], "ready": True, "batch_findings": [], "rows": [], "rows_truncated": False, "posting": None, "not_a_transaction_count": 0,
+    assert after == {"batch_id": batch["id"], "ready": True, "ready_for_posting": True, "partial_posting": False,
+                     "batch_findings": [], "rows": [], "rows_truncated": False, "posting": None, "not_a_transaction_count": 0,
                      "counts": {"rows": 2, "excluded": 0, "posted": 0, "ready": 2, "needs_attention": 0}}
     assert validation(client, PERSONAL, batch["id"]) == after  # deterministic
     assert snapshot(db_path, ("transactions",))["transactions"] == []  # nothing posted
+
+
+def test_bulk_exclude_removes_only_exact_duplicate_rows_from_this_batch(api):
+    client, db_path, _ = api
+    first = import_csv(api, PERSONAL, CLEAN, name="first.csv")
+    second_content = CLEAN + "2026-02-03,Synthetic Unique Row,TEST-REV,14.00,\n"
+    second = import_csv(api, PERSONAL, second_content, name="second.csv")
+    old_rows = records(client, PERSONAL, first["id"])
+    new_rows = records(client, PERSONAL, second["id"])
+    duplicates = [row for row in new_rows if "overlap_candidate" in row["review_reasons"]]
+    unique = [row for row in new_rows if "overlap_candidate" not in row["review_reasons"]]
+    assert len(duplicates) == 2 and len(unique) == 1
+    assigned_account = account(client, PERSONAL)
+    review(client, PERSONAL, duplicates[0]["id"], {"account_id": assigned_account["id"]})
+
+    response = client.post(f"/scopes/{PERSONAL}/imports/{second['id']}/exclude-duplicates")
+
+    assert response.status_code == 200 and response.json()["excluded"] == 2
+    first_after = records(client, PERSONAL, first["id"])
+    second_after = records(client, PERSONAL, second["id"])
+    assert all(row["review"]["status"] == "pending" for row in first_after)
+    assert all(row["review"]["status"] == "excluded" for row in second_after if row["id"] in {item["id"] for item in duplicates})
+    assert next(row for row in second_after if row["id"] == duplicates[0]["id"])["review"]["account_id"] == assigned_account["id"]
+    assert next(row for row in second_after if row["id"] == unique[0]["id"])["review"]["status"] == "pending"
+    assert client.post(f"/scopes/{PERSONAL}/imports/{second['id']}/exclude-duplicates").json()["excluded"] == 0
+    audit = sqlite3.connect(db_path).execute(
+        "SELECT entity_id,after_json FROM audit_events WHERE action='staged_row_reviewed' ORDER BY rowid"
+    ).fetchall()
+    events = [json.loads(payload) for record_id, payload in audit
+              if record_id in {row["id"] for row in duplicates}
+              and json.loads(payload).get("bulk") == "exact_duplicate_candidate"]
+    assert len(events) == 2 and all(event["bulk"] == "exact_duplicate_candidate" for event in events)
+
+
+def test_file_account_assignment_only_changes_rows_from_that_file(api):
+    client, db_path, tmp_path = api
+    target = tmp_path / "two-statements"
+    target.mkdir()
+    (target / "first.csv").write_text(CLEAN, encoding="utf-8")
+    (target / "second.csv").write_text(CLEAN.replace("Synthetic Clean Rent", "Synthetic Other Rent"), encoding="utf-8")
+    preview = client.post(f"/scopes/{PERSONAL}/imports/preview", json={"selected_folder": str(target)}).json()
+    batch = client.post(f"/scopes/{PERSONAL}/imports/scan", json={
+        "selected_folder": str(target), "preview_token": preview["preview_token"]
+    }).json()
+    client.post(f"/scopes/{PERSONAL}/imports/{batch['id']}/process")
+    files = client.get(f"/scopes/{PERSONAL}/imports/{batch['id']}/documents").json()
+    rows = records(client, PERSONAL, batch["id"])
+    selected_file = files[0]
+    selected_rows = [row for row in rows if row["batch_file_id"] == selected_file["batch_file_id"]]
+    other_rows = [row for row in rows if row["batch_file_id"] != selected_file["batch_file_id"]]
+    assert len(selected_rows) == len(other_rows) == 2
+    excluded = review(client, PERSONAL, selected_rows[0]["id"], {"excluded": True}).json()
+    selected_account = account(client, PERSONAL)
+
+    response = client.patch(
+        f"/scopes/{PERSONAL}/imports/{batch['id']}/files/{selected_file['batch_file_id']}/account",
+        json={"account_id": selected_account["id"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["assigned"] == 2
+    updated = records(client, PERSONAL, batch["id"])
+    selected_after = [row for row in updated if row["batch_file_id"] == selected_file["batch_file_id"]]
+    other_after = [row for row in updated if row["batch_file_id"] != selected_file["batch_file_id"]]
+    assert all(row["review"]["account_id"] == selected_account["id"] for row in selected_after)
+    assert next(row for row in selected_after if row["id"] == excluded["id"])["review"]["status"] == "excluded"
+    assert all(row["review"]["account_id"] is None for row in other_after)
+    audit = sqlite3.connect(db_path).execute(
+        "SELECT entity_id,after_json FROM audit_events WHERE action='staged_row_reviewed' ORDER BY rowid"
+    ).fetchall()
+    file_audit = [json.loads(payload) for record_id, payload in audit
+                  if record_id in {row["id"] for row in selected_rows}
+                  and json.loads(payload).get("bulk") == "file_account_assignment"]
+    assert len(file_audit) == 2
+    assert all(event["changed_fields"] == ["account_id"] for event in file_audit)
+    assert snapshot(db_path, ("transactions",))["transactions"] == []
 
 
 def test_assignment_can_be_changed_and_cleared(api):

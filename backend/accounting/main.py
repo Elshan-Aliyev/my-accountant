@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_
 from accounting.accounts import (
     AccountError,
     create_account,
+    delete_account,
     deactivate_account,
     get_account,
     list_accounts,
@@ -50,7 +51,7 @@ from accounting.ledger_categories import rule_matches, save_transaction_categori
 from accounting.reports import ReportError, category_summary, period_summary
 from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
-from accounting.staging import ReviewError, apply_review, decorate_records, exclude_non_transactions, validate_batch
+from accounting.staging import ReviewError, apply_review, assign_file_account, bulk_exclude_records, decorate_records, exclude_duplicate_rows, exclude_non_transactions, validate_batch
 from accounting.imports import (
     NOT_FOUND,
     STALE_PREVIEW,
@@ -126,7 +127,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="Accounting Intelligence", version="0.3.0", lifespan=lifespan,
+    title="Accounting Intelligence", version="0.3.9", lifespan=lifespan,
     dependencies=[Depends(require_local_token)], docs_url=None, redoc_url=None, openapi_url=None,
 )
 app.add_middleware(
@@ -381,6 +382,17 @@ class ReviewUpdate(BaseModel):
         return {name: getattr(self, name) for name in self.model_fields_set}
 
 
+class FileAccountUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    account_id: str = Field(min_length=1, max_length=100)
+
+
+class BulkRecordReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    record_ids: list[str] = Field(min_length=1, max_length=200)
+    excluded: StrictBool = True
+
+
 def _http_error(exc: ImportErrorDetail, status_code: int) -> HTTPException:
     """Unknown scopes and IDs from other scopes always map to the same 404 body."""
     if str(exc) == NOT_FOUND:
@@ -441,11 +453,31 @@ def get_batch_records(
     batch_id: str,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    review_status: str = Query(default="all", pattern="^(all|needs_review|clear)$"),
+    review_status: str = Query(default="all", pattern="^(all|needs_review|clear|ready|attention|excluded|posted|duplicates)$"),
     review_reason: str | None = Query(default=None, min_length=1, max_length=100),
 ) -> dict:
     try:
         with _connection() as connection:
+            if review_status in {"ready", "attention", "excluded", "posted", "duplicates"}:
+                all_data = list_batch_records(connection, scope_id, batch_id, 1, 200, "all", review_reason)
+                all_items = list(all_data["items"])
+                for next_page in range(2, (all_data["total"] + 199) // 200 + 1):
+                    all_items.extend(list_batch_records(connection, scope_id, batch_id, next_page, 200, "all", review_reason)["items"])
+                all_items = decorate_records(connection, scope_id, all_items)
+                if review_status == "ready":
+                    all_items = [item for item in all_items if item["eligible"]]
+                elif review_status == "attention":
+                    all_items = [item for item in all_items if item["review"]["status"] == "pending" and item["findings"]]
+                elif review_status == "excluded":
+                    all_items = [item for item in all_items if item["review"]["status"] == "excluded"]
+                elif review_status == "posted":
+                    all_items = [item for item in all_items if item["review"]["status"] == "posted"]
+                else:
+                    all_items = [item for item in all_items if "overlap_candidate" in item["review_reasons"]]
+                total = len(all_items)
+                page_data = {"page": page, "page_size": page_size, "total": total,
+                             "items": all_items[(page - 1) * page_size:page * page_size]}
+                return page_data
             page_data = list_batch_records(connection, scope_id, batch_id, page, page_size, review_status, review_reason)
             page_data["items"] = decorate_records(connection, scope_id, page_data["items"])
             return page_data
@@ -473,6 +505,29 @@ def review_staged_record(scope_id: str, record_id: str, request: ReviewUpdate) -
         with _connection() as connection:
             apply_review(connection, scope_id, record_id, changes)
             return decorate_records(connection, scope_id, [get_scoped_record(connection, scope_id, record_id)])[0]
+    except ReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
+
+
+@app.patch("/scopes/{scope_id}/imports/{batch_id}/records/bulk-review")
+def review_staged_records(scope_id: str, batch_id: str, request: BulkRecordReview) -> dict:
+    try:
+        with _connection() as connection:
+            return bulk_exclude_records(connection, scope_id, batch_id, request.record_ids, request.excluded)
+    except ReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
+
+
+@app.patch("/scopes/{scope_id}/imports/{batch_id}/files/{batch_file_id}/account")
+def assign_import_file_account(scope_id: str, batch_id: str, batch_file_id: str, request: FileAccountUpdate) -> dict:
+    """Assign one active account to every unposted row from one source file. Never posts rows."""
+    try:
+        with _connection() as connection:
+            return assign_file_account(connection, scope_id, batch_id, batch_file_id, request.account_id)
     except ReviewError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ImportErrorDetail as exc:
@@ -564,6 +619,18 @@ def exclude_import_non_transactions(scope_id: str, batch_id: str) -> dict:
     try:
         with _connection() as connection:
             return exclude_non_transactions(connection, scope_id, batch_id)
+    except ImportErrorDetail as exc:
+        raise _http_error(exc, 404) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/scopes/{scope_id}/imports/{batch_id}/exclude-duplicates")
+def exclude_import_duplicate_rows(scope_id: str, batch_id: str) -> dict:
+    """Exclude only pending rows exactly matched to another imported document in this scope."""
+    try:
+        with _connection() as connection:
+            return exclude_duplicate_rows(connection, scope_id, batch_id)
     except ImportErrorDetail as exc:
         raise _http_error(exc, 404) from exc
     except ReviewError as exc:
@@ -951,6 +1018,15 @@ def deactivate(scope_id: str, account_id: str) -> dict:
     try:
         with _connection() as connection:
             return deactivate_account(connection, scope_id, account_id)
+    except AccountError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.delete("/scopes/{scope_id}/accounts/{account_id}")
+def remove_account(scope_id: str, account_id: str) -> dict:
+    try:
+        with _connection() as connection:
+            return delete_account(connection, scope_id, account_id)
     except AccountError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 

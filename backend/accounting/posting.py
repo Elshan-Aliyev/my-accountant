@@ -25,7 +25,7 @@ from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.evidence import EvidenceError, evidence_root, verify_evidence
 from accounting.imports import _audit, _require_batch
 from accounting.merchant_list import category_context
-from accounting.staging import ROW_LIMIT, _ROWS, _currency, _effective, _valid_date, effective_category, effective_tax, posting_summary, validate_batch
+from accounting.staging import ROW_LIMIT, _ROWS, _currency, _effective, _effective_overlaps, _evidence_recorded, _findings, _valid_date, effective_category, effective_tax, posting_summary, validate_batch
 
 POSTING_MESSAGES = {
     "batch_not_ready": "This import is not ready to post. Nothing was posted; resolve the listed rows first.",
@@ -90,10 +90,40 @@ def _postable(row: sqlite3.Row, effective: dict[str, Any], scope_id: str) -> boo
 
 def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Path) -> dict[str, Any]:
     validation = validate_batch(connection, scope_id, batch_id)
-    if not validation["ready"]:
-        raise PostingError("batch_not_ready", validation["rows"], validation["batch_findings"])
-    rows = [row for row in connection.execute(_ROWS + "WHERE b.id = ? AND b.scope_id = ? ORDER BY r.rowid", (batch_id, scope_id))
-            if row["review_status"] == "pending"]
+    blocking_codes = {"batch_processing", "files_not_processed", "already_posted"}
+    blocking_findings = [finding for finding in validation["batch_findings"] if finding["code"] in blocking_codes]
+    if blocking_findings:
+        raise PostingError("batch_not_ready", validation["rows"], blocking_findings)
+    pending = [row for row in connection.execute(
+        _ROWS + "WHERE b.id = ? AND b.scope_id = ? ORDER BY r.rowid", (batch_id, scope_id)
+    ) if row["review_status"] == "pending"]
+    evidence = _evidence_recorded(connection, {row["document_id"] for row in pending})
+    overlaps = _effective_overlaps(connection, scope_id, pending)
+    rows = [row for row in pending if not _findings(row, row["document_id"] in evidence, row["id"] in overlaps)]
+    if not rows:
+        prior_count = connection.execute(
+            "SELECT COUNT(*) FROM transactions t JOIN import_records r ON r.id=t.source_record_id "
+            "JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=? AND t.scope_id=?",
+            (batch_id, scope_id),
+        ).fetchone()[0]
+        unfinished_files = connection.execute(
+            "SELECT COUNT(*) FROM import_batch_files WHERE batch_id=? AND status IN ('failed','discovered','processing')",
+            (batch_id,),
+        ).fetchone()[0]
+        if pending or not prior_count or unfinished_files:
+            raise PostingError("batch_not_ready", validation["rows"], validation["batch_findings"])
+        excluded = validation["counts"]["excluded"]
+        connection.execute("INSERT INTO import_batch_postings(batch_id, scope_id, posted_count, excluded_count) VALUES (?,?,?,?)",
+                           (batch_id, scope_id, prior_count, excluded))
+        transaction_ids = [row[0] for row in connection.execute(
+            "SELECT t.id FROM transactions t JOIN import_records r ON r.id=t.source_record_id "
+            "JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=? AND t.scope_id=? ORDER BY r.rowid",
+            (batch_id, scope_id),
+        )]
+        _audit(connection, "import_batch_posted", "import_batch", batch_id,
+               {"scope_id": scope_id, "posted_count": prior_count, "excluded_count": excluded,
+                "transaction_ids": transaction_ids})
+        return posting_summary(connection, scope_id, batch_id) | {"already_posted": False}
     _verify_sources(connection, scope_id, rows, root)
     context = category_context(connection, scope_id)
     transaction_ids = []
@@ -129,11 +159,37 @@ def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Pa
     connection.executemany(
         "UPDATE import_record_reviews SET status = 'posted', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') "
         "WHERE record_id = ? AND status = 'pending'", [(row["id"],) for row in rows])
+    remaining = connection.execute(
+        _ROWS + "WHERE b.id=? AND b.scope_id=? AND COALESCE(v.status,'pending')='pending'",
+        (batch_id, scope_id),
+    ).fetchall()
+    unfinished_files = connection.execute(
+        "SELECT COUNT(*) FROM import_batch_files WHERE batch_id=? AND status IN ('failed','discovered','processing')",
+        (batch_id,),
+    ).fetchone()[0]
+    if remaining or unfinished_files:
+        excluded = connection.execute(
+            "SELECT COUNT(*) FROM import_record_reviews v JOIN import_records r ON r.id=v.record_id "
+            "JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=? AND v.status='excluded'",
+            (batch_id,),
+        ).fetchone()[0]
+        _audit(connection, "import_batch_partially_posted", "import_batch", batch_id,
+               {"scope_id": scope_id, "posted_count": len(transaction_ids), "remaining_count": len(remaining),
+                "excluded_count": excluded, "transaction_ids": transaction_ids})
+        return {"batch_id": batch_id, "scope_id": scope_id, "status": "partial", "posted_count": len(transaction_ids),
+                "excluded_count": excluded, "posted_at": None, "transaction_ids": transaction_ids,
+                "remaining_count": len(remaining), "remaining_files": unfinished_files, "already_posted": False}
+
     excluded = validation["counts"]["excluded"]
+    total_posted = connection.execute(
+        "SELECT COUNT(*) FROM transactions t JOIN import_records r ON r.id=t.source_record_id "
+        "JOIN import_batch_files f ON f.id=r.batch_file_id WHERE f.batch_id=? AND t.scope_id=?",
+        (batch_id, scope_id),
+    ).fetchone()[0]
     connection.execute("INSERT INTO import_batch_postings(batch_id, scope_id, posted_count, excluded_count) VALUES (?,?,?,?)",
-                       (batch_id, scope_id, len(transaction_ids), excluded))
+                       (batch_id, scope_id, total_posted, excluded))
     _audit(connection, "import_batch_posted", "import_batch", batch_id,
-           {"scope_id": scope_id, "posted_count": len(transaction_ids), "excluded_count": excluded, "transaction_ids": transaction_ids})
+           {"scope_id": scope_id, "posted_count": total_posted, "excluded_count": excluded, "transaction_ids": transaction_ids})
     return posting_summary(connection, scope_id, batch_id) | {"already_posted": False}
 
 

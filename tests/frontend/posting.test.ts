@@ -20,19 +20,22 @@ function validation(overrides: Partial<ValidationResult> = {}): ValidationResult
   };
 }
 
-test("posting is offered only for a ready, unposted batch whose check is current", () => {
+test("posting is offered when ready rows exist, even if other rows need attention", () => {
   assert.equal(canPost(validation(), false), true);
   assert.equal(canPost(validation(), true), false); // a request is already in flight
   assert.equal(canPost(validation({ ready: false }), false), false);
+  assert.equal(canPost(validation({ ready: false, ready_for_posting: true }), false), true);
   assert.equal(canPost(validation({ ready: false, posting }), false), false);
   assert.equal(canPost(null, false), false);
 });
 
 test("the confirmation says exactly what will be written, including excluded rows", () => {
   assert.equal(confirmPostingText(validation()),
-    "Post 3 rows as ledger transactions? 1 excluded row will not be posted. This cannot be undone from this screen.");
+    "Post the 3 ready rows as ledger transactions? 1 excluded row will not be posted. This cannot be undone from this screen.");
   assert.equal(confirmPostingText(validation({ counts: { rows: 1, excluded: 0, posted: 0, ready: 1, needs_attention: 0 } })),
-    "Post 1 row as a ledger transaction? This cannot be undone from this screen.");
+    "Post the 1 ready row as a ledger transaction? This cannot be undone from this screen.");
+  assert.equal(confirmPostingText(validation({ counts: { rows: 4, excluded: 0, posted: 0, ready: 2, needs_attention: 2 } })),
+    "Post the 2 ready rows as ledger transactions? 2 unresolved rows will remain staged. This cannot be undone from this screen.");
 });
 
 test("a first posting and a repeated one are reported differently, never as two sets", () => {
@@ -40,6 +43,8 @@ test("a first posting and a repeated one are reported differently, never as two 
   assert.equal(summarizePosting({ ...posting, already_posted: true }),
     "This import was already posted: 3 transactions (1 excluded row not posted). No new transactions were created.");
   assert.equal(summarizePosting({ ...posting, posted_count: 1, excluded_count: 0, transaction_ids: ["t1"] }), "Posted 1 transaction.");
+  assert.equal(summarizePosting({ ...posting, status: "partial", posted_count: 2, remaining_count: 4 }),
+    "Posted 2 ready rows. 4 rows remain staged for review.");
 });
 
 test("a posted batch reads as posted, not as ready or blocked", () => {

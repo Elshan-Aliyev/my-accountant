@@ -124,6 +124,42 @@ def test_ready_batch_posts_every_included_row_exactly_once(api):
     assert [r["review"]["status"] for r in records(client, PERSONAL, batch["id"])] == ["posted", "posted"]
 
 
+def test_post_ready_rows_and_leave_unresolved_rows_editable_for_a_later_pass(api):
+    client, db_path, _ = api
+    content = HEADER + (
+        "2026-02-01,Synthetic Ready Rent,TEST-REV,70.00,\n"
+        "2026-02-02,Synthetic Needs Amount,TEST-REV,not-a-number,\n"
+    )
+    batch = import_csv(api, PERSONAL, content)
+    account_row = account(client, PERSONAL)
+    assign_all(client, PERSONAL, batch["id"], account_row["id"])
+    before = validation(client, PERSONAL, batch["id"])
+    assert before["counts"]["ready"] == 1 and before["counts"]["needs_attention"] == 1
+    assert before["ready_for_posting"] is True and before["ready"] is False
+
+    first_pass = post(client, PERSONAL, batch["id"])
+
+    assert first_pass.status_code == 200, first_pass.text
+    partial = first_pass.json()
+    assert partial["status"] == "partial" and partial["posted_count"] == 1 and partial["remaining_count"] == 1
+    assert count(db_path, "transactions") == 1
+    rows = records(client, PERSONAL, batch["id"])
+    posted = next(row for row in rows if row["review"]["status"] == "posted")
+    unresolved = next(row for row in rows if row["review"]["status"] == "pending")
+    assert posted["eligible"] is False
+    assert "amount_needs_review" in codes(unresolved)
+    assert review(client, PERSONAL, unresolved["id"], {"amount_minor": 1234, "direction": "debit"}).status_code == 200
+    assert validation(client, PERSONAL, batch["id"])["ready_for_posting"] is True
+
+    second_pass = post(client, PERSONAL, batch["id"])
+
+    assert second_pass.status_code == 200 and second_pass.json()["status"] == "posted"
+    assert second_pass.json()["posted_count"] == 2
+    assert count(db_path, "transactions") == 2
+    assert validation(client, PERSONAL, batch["id"])["posting"]["posted_count"] == 2
+    assert post(client, PERSONAL, batch["id"]).json()["already_posted"] is True
+
+
 def test_posted_transaction_fills_the_twelve_register_columns_in_order(api):
     client, db_path, _ = api
     batch, _ = ready_batch(api)
@@ -233,22 +269,19 @@ def test_posted_rows_cannot_be_corrected_or_included_afterwards(api):
 
 # --- the batch is all or nothing ----------------------------------------------------------------------------
 
-def test_one_invalid_included_row_blocks_the_whole_batch(api):
+def test_one_invalid_included_row_does_not_block_a_ready_row(api):
     client, db_path, _ = api
     batch = import_csv(api, PERSONAL, CLEAN)
     chequing = account(client, PERSONAL)
     rent, refund = records(client, PERSONAL, batch["id"])
     review(client, PERSONAL, rent["id"], {"account_id": chequing["id"]})  # the refund has no account
-    state = ledger(db_path)
     response = post(client, PERSONAL, batch["id"])
-    assert response.status_code == 409
-    detail = response.json()["detail"]
-    assert detail["code"] == "batch_not_ready" and detail["message"]
-    assert [row["record_id"] for row in detail["rows"]] == [refund["id"]]
-    assert codes(detail["rows"][0]) == ["account_missing"]
-    assert ledger(db_path) == state and count(db_path, "transactions") == 0
-    assert "import_batch_posted" not in audit_actions(db_path) and "transaction_posted" not in audit_actions(db_path)
-    assert audit_actions(db_path)[-1] == "import_batch_post_rejected"  # truthful failure record
+    assert response.status_code == 200 and response.json()["status"] == "partial"
+    assert count(db_path, "transactions") == 1
+    assert next(row for row in records(client, PERSONAL, batch["id"]) if row["id"] == rent["id"])["review"]["status"] == "posted"
+    unresolved = next(row for row in records(client, PERSONAL, batch["id"]) if row["id"] == refund["id"])
+    assert unresolved["review"]["status"] == "pending" and codes(unresolved) == ["account_missing"]
+    assert "import_batch_posted" not in audit_actions(db_path) and "transaction_posted" in audit_actions(db_path)
 
 
 def test_excluded_rows_are_not_posted_and_are_counted(api):
@@ -279,13 +312,26 @@ def test_batch_with_no_included_rows_does_not_report_a_posting(api):
     assert count(db_path, "transactions") == 0 and count(db_path, "import_batch_postings") == 0
 
 
-def test_failed_or_unprocessed_files_block_posting(api):
+def test_failed_files_allow_ready_rows_to_post_but_stay_retryable(api):
     client, db_path, _ = api
     batch, _ = ready_batch(api)
     execute(db_path, f"INSERT INTO import_batch_files(id,batch_id,relative_path,original_path,sha256,status,error_code) "
                      f"VALUES ('f-failed','{batch['id']}','b.csv','x','{'c' * 64}','failed','parse_failed')")
     response = post(client, PERSONAL, batch["id"])
-    assert response.status_code == 409 and [f["code"] for f in response.json()["detail"]["batch_findings"]] == ["files_need_retry"]
+    assert response.status_code == 200 and response.json()["status"] == "partial"
+    assert response.json()["remaining_files"] == 1
+    assert count(db_path, "transactions") == 2
+    assert count(db_path, "import_batch_postings") == 0
+
+
+def test_unprocessed_files_block_partial_posting(api):
+    client, db_path, _ = api
+    batch, _ = ready_batch(api)
+    execute(db_path, f"INSERT INTO import_batch_files(id,batch_id,relative_path,original_path,sha256,status) "
+                     f"VALUES ('f-discovered','{batch['id']}','b.csv','x','{'d' * 64}','discovered')")
+    response = post(client, PERSONAL, batch["id"])
+    assert response.status_code == 409
+    assert [finding["code"] for finding in response.json()["detail"]["batch_findings"]] == ["files_not_processed"]
     assert count(db_path, "transactions") == 0
 
 
