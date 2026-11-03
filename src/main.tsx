@@ -238,7 +238,9 @@ function App() {
   const [vendorRules, setVendorRules] = useState<HistoryView<VendorRule>>({ scopeId: "", items: [], loading: false });
   const [newCategoryName, setNewCategoryName] = useState("");
   const [editingCategory, setEditingCategory] = useState<{ id: string; name: string } | null>(null);
-  const [categoryMessage, setCategoryMessage] = useState("");
+  // Shown next to the form it is about: the categories form, the rules form or the merchant-list form.
+  const [categoryNotice, setCategoryNotice] = useState<{ text: string; area: "categories" | "rules" | "merchants" }>({ text: "", area: "categories" });
+  const setCategoryMessage = (text: string, area: "categories" | "rules" | "merchants" = "categories") => setCategoryNotice({ text, area });
   const [categoryBusy, setCategoryBusy] = useState(false);
   // The built-in merchant list as the selected scope uses it (loaded while Settings → Categories is open).
   const [merchantList, setMerchantList] = useState<{ scopeId: string; data: MerchantListState | null; error: string }>({ scopeId: "", data: null, error: "" });
@@ -509,16 +511,16 @@ function App() {
   const writeRule = async (path: string, method: "POST" | "PATCH", body: object, done: string) => {
     const scope = scopeId;
     setCategoryBusy(true);
-    setCategoryMessage("");
+    setCategoryMessage("", "rules");
     try {
       await request<VendorRule>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules${path}`, { method, body: JSON.stringify(body) });
-      setCategoryMessage(done);
+      setCategoryMessage(done, "rules");
       await rulesLoader.current?.load();
       if (activeBatch) void refreshShownRows();
       void loadMerchantList(scope); // a rule comes before the list, so the list's counts may change
       return true;
     } catch (reason) {
-      setCategoryMessage(reason instanceof Error ? reason.message : "The rule could not be saved.");
+      setCategoryMessage(reason instanceof Error ? reason.message : "The rule could not be saved.", "rules");
       return false;
     } finally {
       setCategoryBusy(false);
@@ -533,7 +535,7 @@ function App() {
 
   const addRule = async () => {
     const problem = validateMerchantText(newRule.text) ?? (newRule.categoryId ? null : "Choose a category for the rule.");
-    if (problem) return setCategoryMessage(problem);
+    if (problem) return setCategoryMessage(problem, "rules");
     if (await writeRule("", "POST", { match_text: newRule.text, category_id: newRule.categoryId },
       "Rule added. Unposted rows whose merchant starts with it now get its category. Posted transactions are not changed: use Apply rules to uncategorized in Transactions.")) {
       setNewRule({ text: "", categoryId: newRule.categoryId });
@@ -543,7 +545,7 @@ function App() {
   const saveRuleText = async (rule: VendorRule) => {
     if (!editingRule) return;
     const problem = validateMerchantText(editingRule.text);
-    if (problem) return setCategoryMessage(problem);
+    if (problem) return setCategoryMessage(problem, "rules");
     if (await writeRule(`/${encodeURIComponent(rule.id)}`, "PATCH", { match_text: editingRule.text },
       "Rule changed. The old rule is stopped and kept in history; unposted rows follow the new one.")) setEditingRule(null);
   };
@@ -552,16 +554,16 @@ function App() {
   const changeMerchantList = async ({ method, path, body }: MerchantChange, done: string) => {
     const scope = scopeId;
     setCategoryBusy(true);
-    setCategoryMessage("");
+    setCategoryMessage("", "merchants");
     try {
       const data = await request<MerchantListState>(backendConfig, `/scopes/${encodeURIComponent(scope)}/merchant-list${path}`, { method, body: JSON.stringify(body) });
       if (shown.current.scope !== scope) return;
       setMerchantList({ scopeId: scope, data, error: "" });
-      setCategoryMessage(done);
+      setCategoryMessage(done, "merchants");
       if (activeBatch) void refreshShownRows();
       return true;
     } catch (reason) {
-      setCategoryMessage(reason instanceof Error ? reason.message : "The merchant list could not be changed.");
+      setCategoryMessage(reason instanceof Error ? reason.message : "The merchant list could not be changed.", "merchants");
       return false;
     } finally {
       setCategoryBusy(false);
@@ -577,7 +579,7 @@ function App() {
 
   const addMerchant = async () => {
     const problem = validateMerchantText(newMerchant.text) ?? (newMerchant.categoryId ? null : "Choose a category for the merchant.");
-    if (problem) return setCategoryMessage(problem);
+    if (problem) return setCategoryMessage(problem, "merchants");
     const listOn = merchantList.scopeId === scopeId && merchantList.data?.enabled;
     if (await changeMerchantList({ method: "PUT", path: "/entries", body: { merchant: newMerchant.text, category_id: newMerchant.categoryId } },
       "Merchant saved to the list. Money-out rows whose merchant starts with it get its category, after your rules."
@@ -603,13 +605,13 @@ function App() {
     if (!(await ask(`${coveredRulesText(count)}? Each of them gives the same category as a shorter rule, so no row changes category.`))) return;
     const scope = scopeId;
     setCategoryBusy(true);
-    setCategoryMessage("");
+    setCategoryMessage("", "rules");
     try {
       const result = await request<{ stopped: number }>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules/stop-covered`, { method: "POST" });
-      setCategoryMessage(`${result.stopped} ${result.stopped === 1 ? "rule" : "rules"} stopped; the shorter rules still apply.`);
+      setCategoryMessage(`${result.stopped} ${result.stopped === 1 ? "rule" : "rules"} stopped; the shorter rules still apply.`, "rules");
       await rulesLoader.current?.load();
     } catch (reason) {
-      setCategoryMessage(reason instanceof Error ? reason.message : "The rules could not be stopped.");
+      setCategoryMessage(reason instanceof Error ? reason.message : "The rules could not be stopped.", "rules");
     } finally {
       setCategoryBusy(false);
     }
@@ -619,13 +621,13 @@ function App() {
     if (!(await ask(`Stop suggesting “${rule.category_name}” for “${rule.match_text}”? Rows you already categorized yourself are not changed.`))) return;
     const scope = scopeId;
     setCategoryBusy(true);
-    setCategoryMessage("");
+    setCategoryMessage("", "rules");
     try {
       await request<VendorRule>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules/${encodeURIComponent(rule.id)}/deactivate`, { method: "POST" });
-      setCategoryMessage("Vendor rule stopped.");
+      setCategoryMessage("Vendor rule stopped.", "rules");
       await rulesLoader.current?.load();
     } catch (reason) {
-      setCategoryMessage(reason instanceof Error ? reason.message : "The vendor rule could not be changed.");
+      setCategoryMessage(reason instanceof Error ? reason.message : "The vendor rule could not be changed.", "rules");
     } finally {
       setCategoryBusy(false);
     }
@@ -1361,7 +1363,7 @@ function App() {
               <button className="primary-button" onClick={() => void addCategory()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add category</button>
               <button className="subtle-button" onClick={() => void addStarterCategories()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add starter categories</button>
             </div>
-            {categoryMessage && <div className="notice account-notice">{categoryMessage}</div>}
+            {categoryNotice.text && categoryNotice.area === "categories" && <div className="notice account-notice">{categoryNotice.text}</div>}
             <div className="account-list">
               {visibleCategories.length === 0 ? (
                 <div className="detail-empty">{categoriesLoading && serviceOnline ? "Loading categories…" : "No categories in this scope yet."}</div>
@@ -1398,6 +1400,7 @@ function App() {
                 return covered > 0 && <button className="subtle-button" onClick={() => void stopCoveredRules(covered)} disabled={!serviceOnline || categoryBusy}>{coveredRulesText(covered)}</button>;
               })()}
             </div>
+            {categoryNotice.text && categoryNotice.area === "rules" && <div className="notice account-notice">{categoryNotice.text}</div>}
             <div className="account-list">
               {visibleRules.filter((rule) => rule.is_active).length === 0 ? <div className="detail-empty">No vendor rules yet.</div> : visibleRules.filter((rule) => rule.is_active).map((rule) => (
                 <div className={`account-row ${rule.prefix_only ? "rule-warning" : rule.covered_by ? "inactive" : ""}`} key={rule.id}>
@@ -1440,6 +1443,7 @@ function App() {
                   </select></label>
                   <button className="primary-button" onClick={() => void addMerchant()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add merchant</button>
                 </div>
+                {categoryNotice.text && categoryNotice.area === "merchants" && <div className="notice account-notice">{categoryNotice.text}</div>}
                 <div className="account-form">
                   <label>Search merchants<input value={merchantQuery} placeholder="e.g. esso or Fuel" onChange={(event) => setMerchantQuery(event.target.value)} /></label>
                 </div>
