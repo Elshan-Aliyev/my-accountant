@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -909,6 +909,41 @@ def _migration_14(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[14] = _migration_14
+
+
+def _migration_15(connection: sqlite3.Connection) -> None:
+    """Register editing: where each category came from, a review flag, business/personal use, and edits.
+
+    Additive only. ``category_source`` is ``user``, ``rule`` or ``builtin`` (the merchant list), NULL when
+    uncategorized; existing rows take it from their history: the last category change by the user wins, else
+    the source recorded when posted, else ``user`` (categorized before sources were recorded). ``use_type``
+    NULL means the scope's own type. The ``posted_*`` columns stay NULL until the first edit, which copies the
+    values as posted into them, so the original is never lost.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        ALTER TABLE transactions ADD COLUMN category_source TEXT CHECK (category_source IS NULL OR category_source IN ('user', 'rule', 'builtin'));
+        ALTER TABLE transactions ADD COLUMN use_type TEXT CHECK (use_type IS NULL OR use_type IN ('business', 'personal'));
+        ALTER TABLE transactions ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0 CHECK (flagged IN (0, 1));
+        ALTER TABLE transactions ADD COLUMN flag_note TEXT CHECK (flag_note IS NULL OR length(flag_note) <= 500);
+        ALTER TABLE transactions ADD COLUMN edited_at TEXT;
+        ALTER TABLE transactions ADD COLUMN posted_date TEXT;
+        ALTER TABLE transactions ADD COLUMN posted_description TEXT;
+        ALTER TABLE transactions ADD COLUMN posted_amount_minor INTEGER;
+        ALTER TABLE transactions ADD COLUMN posted_direction TEXT CHECK (posted_direction IS NULL OR posted_direction IN ('debit', 'credit'));
+        UPDATE transactions SET category_source = CASE
+            WHEN EXISTS (SELECT 1 FROM audit_events e WHERE e.entity_type = 'transaction' AND e.entity_id = transactions.id
+                         AND e.action = 'transaction_category_changed') THEN 'user'
+            ELSE COALESCE((SELECT json_extract(e.after_json, '$.category_source') FROM audit_events e
+                           WHERE e.entity_type = 'transaction' AND e.entity_id = transactions.id AND e.action = 'transaction_posted'
+                           AND json_extract(e.after_json, '$.category_source') IN ('user', 'rule', 'builtin')
+                           ORDER BY e.rowid DESC LIMIT 1), 'user') END
+        WHERE category_id IS NOT NULL;
+        """
+    )
+
+
+_MIGRATIONS[15] = _migration_15
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

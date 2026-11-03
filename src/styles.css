@@ -269,3 +269,30 @@ a.nav-item { text-decoration: none; }
 .pagination-row select { padding: 4px 6px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 10px; background: white; }
 .register-table td:nth-child(4) { min-width: 240px; }
 .account-row.rule-warning { background: #fff7e0; border-color: #ecd28f; }
+/* Register: who set each category (a stripe on the category cell), B/P use, review flags and one-row editing. */
+.source-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; color: var(--muted); font-size: 10px; }
+.source-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.source-swatch.source-user, .register-table td.category-cell.source-user { --source: #2f6fd6; }
+.source-swatch.source-rule, .register-table td.category-cell.source-rule { --source: #d9861c; }
+.source-swatch.source-builtin, .register-table td.category-cell.source-builtin { --source: #8a5cc7; }
+.source-swatch { background: var(--source); }
+.register-table td.category-cell.source-user, .register-table td.category-cell.source-rule, .register-table td.category-cell.source-builtin { box-shadow: inset 3px 0 0 var(--source); }
+.register-table .tools-cell { white-space: nowrap; width: 1%; }
+.register-table .tools-cell button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; margin-right: 3px; padding: 0 5px; border-radius: 10px; font-size: 10px; font-weight: 700; cursor: pointer; }
+.register-table .tools-cell button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.register-table .tools-cell button:disabled { cursor: default; opacity: .5; }
+.use-pill.use-business { background: #dfe9fb; color: #1f4f9c; }
+.use-pill.use-personal { background: #ececec; color: #4d4d4d; }
+.flag-button { color: #b6bfb9; }
+.flag-button:hover { color: #c0392b; }
+.flag-button.on { color: #c0392b; background: #fdecea; }
+.edit-button { color: var(--muted); }
+.edit-button:hover, .edit-button[aria-expanded="true"] { color: var(--green); background: var(--mint); }
+.register-table tr.flagged-row td { background: #fdf3f2; }
+.edited-mark { color: var(--muted); font-size: 10px; cursor: help; }
+.flag-note { color: #c0392b; font-size: 10px; }
+.register-table tr.edit-row td { background: #f7faf8; padding: 10px 12px; }
+.edit-form { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-end; margin-bottom: 8px; }
+.edit-form label { display: grid; gap: 3px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.edit-form label.wide { flex: 1 1 260px; }
+.edit-form input, .edit-form select { border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; font: inherit; font-size: 11px; color: var(--ink); background: white; }

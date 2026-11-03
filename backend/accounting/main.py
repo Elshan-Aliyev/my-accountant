@@ -46,6 +46,7 @@ from accounting.tax import (
     rename_tax_category,
 )
 from accounting.posting import PostingError, post_batch
+from accounting.transaction_edits import EditError, edit_transaction
 from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
 from accounting.ledger_categories import rule_matches, save_transaction_categories
 from accounting.reports import ReportError, category_summary, period_summary
@@ -195,6 +196,19 @@ class TransactionCategorySave(BaseModel):
     changes: list[TransactionCategoryChange] = Field(min_length=1, max_length=MAX_MATCHING_IDS)
     remember: StrictBool = False
     apply_to_uncategorized: StrictBool = False
+
+
+class TransactionEdit(BaseModel):
+    """Any of: corrected values, the review flag and its note, business or personal use. Omitted fields stay as they are."""
+
+    model_config = ConfigDict(extra="forbid")
+    transaction_date: str | None = Field(default=None, max_length=10)
+    description: str | None = Field(default=None, max_length=500)
+    amount_minor: StrictInt | None = Field(default=None, gt=0)
+    direction: Literal["debit", "credit"] | None = None
+    flagged: StrictBool | None = None
+    flag_note: str | None = Field(default=None, max_length=500)
+    use_type: Literal["business", "personal"] | None = None
 
 
 class RuleCreate(BaseModel):
@@ -648,8 +662,10 @@ def register_query(
     amount_max: int | None = Query(default=None),
     sort: str = Query(default="date", max_length=20),
     dir: str = Query(default="desc", max_length=4),
+    flagged: bool = Query(default=False),
+    use: str | None = Query(default=None, max_length=10),
 ) -> RegisterQuery:
-    return RegisterQuery(search, category, account, date_from, date_to, direction, amount_min, amount_max, sort, dir)
+    return RegisterQuery(search, category, account, date_from, date_to, direction, amount_min, amount_max, sort, dir, flagged, use)
 
 
 @app.get("/scopes/{scope_id}/transactions")
@@ -690,6 +706,16 @@ def save_transaction_category_changes(scope_id: str, request: TransactionCategor
             return save_transaction_categories(connection, scope_id, changes, request.remember, request.apply_to_uncategorized)
     except CategoryError as exc:
         raise _category_error(exc) from exc
+
+
+@app.patch("/scopes/{scope_id}/transactions/{transaction_id}")
+def patch_transaction(scope_id: str, transaction_id: str, request: TransactionEdit) -> dict:
+    """Correct one posted transaction, flag it for review, or mark it business or personal. All or nothing."""
+    try:
+        with _connection() as connection:
+            return edit_transaction(connection, scope_id, transaction_id, request.model_dump(exclude_unset=True))
+    except EditError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 @app.get("/scopes/{scope_id}/transactions/rule-matches")

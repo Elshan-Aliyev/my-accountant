@@ -11,7 +11,12 @@ Filters (all optional, combined with AND), like a spreadsheet's column filters:
   like an amount ("45.20", "$1,800.00"), rows whose amount as shown contains it match too;
 - ``category``: a category ID, or ``none`` for uncategorized rows; ``account``: an account ID;
 - ``date_from`` / ``date_to``: inclusive ISO dates; ``direction``: ``out`` (withdrawals) or ``in`` (deposits);
-- ``amount_min`` / ``amount_max``: inclusive, in minor units, on the amount whichever its direction.
+- ``amount_min`` / ``amount_max``: inclusive, in minor units, on the amount whichever its direction;
+- ``flagged``: only rows flagged for review; ``use``: ``business`` or ``personal`` (a row without its own
+  choice counts as the scope's type).
+
+Each row also says where its category came from (``category_source``: user, rule, builtin or None), its
+business/personal use, its review flag, and, once edited, its values as posted (``as_posted``).
 
 ``totals`` covers every match, per currency, not just the page. ``matching_ids`` lists every match with its
 category and amounts, so a change can be applied to all of them and a selection can be totalled.
@@ -45,7 +50,9 @@ _FROM = ("FROM transactions t LEFT JOIN expense_categories c ON c.id = t.categor
 _PAGE = (
     "SELECT t.id, t.category_id, t.transaction_date, t.payment_source, t.description, c.name AS expense_category, t.tax_category, "
     "t.withdrawal_hst_minor, t.deposit_hst_minor, t.withdrawal_ex_hst_minor, t.deposit_ex_hst_minor, t.hst_amount_minor, "
-    "t.hst_treatment, t.net_amount_minor, t.original_currency AS currency, t.account_id, a.name AS account_name, t.source_record_id "
+    "t.hst_treatment, t.net_amount_minor, t.original_currency AS currency, t.account_id, a.name AS account_name, t.source_record_id, "
+    "t.category_source, t.use_type, t.flagged, t.flag_note, t.edited_at, t.posted_date, t.posted_description, t.posted_amount_minor, "
+    "t.posted_direction, t.original_amount_kind "
     "FROM (SELECT t.rowid AS rid, ROW_NUMBER() OVER (ORDER BY {order}) AS position {from_where} ORDER BY {order} LIMIT ? OFFSET ?) page "
     "JOIN transactions t ON t.rowid = page.rid "
     "LEFT JOIN expense_categories c ON c.id = t.category_id AND c.scope_id = t.scope_id "
@@ -73,6 +80,8 @@ class RegisterQuery:
     amount_max: int | None = None
     sort: str = "date"
     dir: str = "desc"
+    flagged: bool = False
+    use: str | None = None
 
     def validate(self) -> None:
         """Raise ValueError (HTTP 422) for a malformed filter or sort."""
@@ -90,6 +99,8 @@ class RegisterQuery:
             raise ValueError("The minimum amount is above the maximum.")
         if self.direction not in (None, "out", "in"):
             raise ValueError("Direction must be out or in.")
+        if self.use not in (None, "business", "personal"):
+            raise ValueError("Use must be business or personal.")
         if self.sort not in SORTS or self.dir not in ("asc", "desc"):
             raise ValueError("Unknown sort.")
 
@@ -98,7 +109,7 @@ def _casefold(text: Any) -> Any:
     return text.casefold() if isinstance(text, str) else text
 
 
-def _filters(connection: sqlite3.Connection, query: RegisterQuery) -> tuple[str, list[Any]]:
+def _filters(connection: sqlite3.Connection, query: RegisterQuery, scope_type: str) -> tuple[str, list[Any]]:
     """The full FROM/WHERE text (one ``?`` for the scope first) and the filter parameters."""
     connection.create_function("casefold", 1, _casefold, deterministic=True)
     where, params = "", []
@@ -136,6 +147,11 @@ def _filters(connection: sqlite3.Connection, query: RegisterQuery) -> tuple[str,
     if query.amount_max is not None:
         where += f" AND {_AMOUNT} <= ?"
         params.append(query.amount_max)
+    if query.flagged:
+        where += " AND t.flagged = 1"
+    if query.use:
+        where += " AND (t.use_type = ? OR t.use_type IS NULL)" if query.use == scope_type else " AND t.use_type = ?"
+        params.append(query.use)
     return _FROM + where, params
 
 
@@ -147,9 +163,19 @@ def _order(query: RegisterQuery) -> str:
     return ", ".join(keys + [f"t.rowid {direction}"])
 
 
-def _require_scope(connection: sqlite3.Connection, scope_id: str) -> None:
-    if connection.execute("SELECT 1 FROM accounting_scopes WHERE id = ?", (scope_id,)).fetchone() is None:
+def _require_scope(connection: sqlite3.Connection, scope_id: str) -> str:
+    """The scope's type (personal or business)."""
+    row = connection.execute("SELECT scope_type FROM accounting_scopes WHERE id = ?", (scope_id,)).fetchone()
+    if row is None:
         raise RegisterError(NOT_FOUND)
+    return row[0]
+
+
+def _as_posted(row: sqlite3.Row) -> dict[str, Any] | None:
+    if row["edited_at"] is None:
+        return None
+    return {"transaction_date": row["posted_date"], "description": row["posted_description"],
+            "amount_minor": row["posted_amount_minor"], "direction": row["posted_direction"]}
 
 
 def _totals(connection: sqlite3.Connection, from_where: str, params: list[Any]) -> list[dict[str, Any]]:
@@ -167,8 +193,8 @@ def list_transactions(connection: sqlite3.Connection, scope_id: str, page: int =
     if not 1 <= page_size <= MAX_PAGE_SIZE or page < 1:
         raise ValueError("invalid page")
     query.validate()
-    _require_scope(connection, scope_id)
-    from_where, params = _filters(connection, query)
+    scope_type = _require_scope(connection, scope_id)
+    from_where, params = _filters(connection, query, scope_type)
     totals = _totals(connection, from_where, [scope_id, *params])
     rows = connection.execute(_PAGE.format(order=_order(query), from_where=from_where),
                               (scope_id, *params, page_size, (page - 1) * page_size)).fetchall()
@@ -177,15 +203,18 @@ def list_transactions(connection: sqlite3.Connection, scope_id: str, page: int =
         "total": sum(group["count"] for group in totals), "totals": totals,
         "items": [{"id": row["id"], "cells": [row[name] for name in _CELLS], "currency": row["currency"],
                    "category_id": row["category_id"], "account_id": row["account_id"], "account_name": row["account_name"],
-                   "source_record_id": row["source_record_id"]} for row in rows],
+                   "source_record_id": row["source_record_id"], "category_source": row["category_source"],
+                   "use_type": row["use_type"] or scope_type, "flagged": bool(row["flagged"]), "flag_note": row["flag_note"],
+                   "direction": row["original_amount_kind"], "edited": row["edited_at"] is not None, "as_posted": _as_posted(row)}
+                  for row in rows],
     }
 
 
 def matching_ids(connection: sqlite3.Connection, scope_id: str, query: RegisterQuery = RegisterQuery()) -> dict[str, Any]:
     """Every match in register order (at most ``MAX_MATCHING_IDS``) with its category and amounts, and the match count."""
     query.validate()
-    _require_scope(connection, scope_id)
-    from_where, params = _filters(connection, query)
+    scope_type = _require_scope(connection, scope_id)
+    from_where, params = _filters(connection, query, scope_type)
     rows = connection.execute(
         f"SELECT t.id, t.category_id, t.original_currency, t.withdrawal_hst_minor, t.deposit_hst_minor {from_where} "
         f"ORDER BY {_order(query)} LIMIT ?", (scope_id, *params, MAX_MATCHING_IDS + 1)).fetchall()

@@ -1,6 +1,6 @@
 """Saving category changes to posted transactions, any number at once, each with its own category.
 
-Only ``category_id`` (and ``updated_at``) of a posted transaction changes; its amounts, dates, tax and source stay
+Only ``category_id``, ``category_source`` (and ``updated_at``) of a posted transaction change; its amounts, dates, tax and source stay
 as posted. A save applies entirely or not at all: every transaction must belong to the scope, appear once, and
 each category must be an active category of the same scope (or none, for uncategorized). Each changed transaction
 gets one ``transaction_category_changed`` audit event holding only IDs.
@@ -10,7 +10,7 @@ counts only when all of its changed transactions were given the same category (n
 - With ``remember``, one vendor rule per such merchant is saved so later imports get the same category.
 - With ``apply_to_uncategorized``, every other posted, uncategorized transaction of such a merchant (matched like
   a rule: exact description first, then merchant key) gets that category in the same save. Categorized ones are
-  never touched.
+  never touched. Those count as rule-set (``category_source`` ``rule``); the ones the user chose count as ``user``.
 
 A rule never changes posted transactions by itself: ``rule_matches`` only lists the uncategorized posted
 transactions the active rules cover, so the user can review them and save.
@@ -74,10 +74,11 @@ def save_transaction_categories(connection: sqlite3.Connection, scope_id: str, c
             if row["id"] not in wanted and (match := rule_for(targets, row["description"])):
                 also.append((row["id"], match["category_id"]))
     try:
-        for tx_id, before, category_id in [(row["id"], row["category_id"], wanted[row["id"]]) for row in changing] + [
-                (tx_id, None, category_id) for tx_id, category_id in also]:
-            connection.execute("UPDATE transactions SET category_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') "
-                               "WHERE id = ? AND scope_id = ?", (category_id, tx_id, scope_id))
+        for tx_id, before, category_id, source in [(row["id"], row["category_id"], wanted[row["id"]], "user") for row in changing] + [
+                (tx_id, None, category_id, "rule") for tx_id, category_id in also]:
+            connection.execute("UPDATE transactions SET category_id = ?, category_source = ?, "
+                               "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND scope_id = ?",
+                               (category_id, source if category_id else None, tx_id, scope_id))
             _audit(connection, "transaction_category_changed", "transaction", tx_id,
                    {"scope_id": scope_id, "category_id": category_id}, before={"category_id": before})
         saved = 0

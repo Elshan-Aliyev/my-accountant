@@ -142,13 +142,14 @@ def _post(connection: sqlite3.Connection, scope_id: str, batch_id: str, root: Pa
             "INSERT INTO transactions(id, scope_id, account_id, transaction_date, payment_source, description, category_id, "
             "original_amount_minor, original_currency, original_amount_kind, withdrawal_hst_minor, deposit_hst_minor, "
             "withdrawal_ex_hst_minor, deposit_ex_hst_minor, hst_amount_minor, net_amount_minor, hst_treatment, tax_category, "
-            "tax_category_id, tax_rate_bp, source_record_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "tax_category_id, tax_rate_bp, source_record_id, category_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (transaction_id, scope_id, row["account_id"], effective["transaction_date"], row["account_name"],
              effective["description"].strip(), category["id"], amount, effective["currency"], effective["direction"],
              amount if withdrawal else 0, 0 if withdrawal else amount,
              calc["withdrawal_ex_hst_minor"] if calc else None, calc["deposit_ex_hst_minor"] if calc else None,
              calc["hst_amount_minor"] if calc else None, calc["net_amount_minor"] if calc else None,
-             calc["hst_treatment"] if calc else "undetermined", tax["name"], tax["id"], calc["tax_rate_bp"] if calc else None, row["id"]))
+             calc["hst_treatment"] if calc else "undetermined", tax["name"], tax["id"], calc["tax_rate_bp"] if calc else None, row["id"],
+             category["source"] if category["id"] else None))
         _audit(connection, "transaction_posted", "transaction", transaction_id,
                {"scope_id": scope_id, "batch_id": batch_id, "source_record_id": row["id"], "account_id": row["account_id"],
                 "account_source": row["account_source"], "currency_source": _currency(row)[1],

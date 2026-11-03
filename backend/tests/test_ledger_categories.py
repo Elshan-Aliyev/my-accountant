@@ -90,10 +90,10 @@ def test_setting_a_category_on_many_changes_only_that_column(api):
     assert result == {"changed": 2, "unchanged": 0, "rules_saved": 0, "also_applied": 0}
     after = ledger(db_path)
     columns = [d[0] for d in sqlite3.connect(db_path).execute("SELECT * FROM transactions").description]
-    category_column, updated_column = columns.index("category_id"), columns.index("updated_at")
+    allowed = {columns.index(name) for name in ("category_id", "category_source", "updated_at")}
     for old, new in zip(before, after):
         changed = {i for i, (a, b) in enumerate(zip(old, new)) if a != b}
-        assert changed <= {category_column, updated_column}
+        assert changed <= allowed
     assert categories_in_ledger(db_path) == {ROWS[0][1]: groceries["id"], ROWS[1][1]: groceries["id"], ROWS[2][1]: None, ROWS[3][1]: None}
     again = set_category(client, PERSONAL, [ids[0], ids[2]], groceries["id"]).json()
     assert again == {"changed": 1, "unchanged": 1, "rules_saved": 0, "also_applied": 0}

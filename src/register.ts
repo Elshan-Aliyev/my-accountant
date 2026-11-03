@@ -1,5 +1,5 @@
 /** 12-column transaction register for one accounting scope (values exactly as stored in the ledger), with search and
- * category filters and the one change posted transactions allow: their expense category. */
+ * category filters and category changes. Editing one transaction, its flag and its B/P use: see transactionEdit.ts. */
 
 export const REGISTER_COLUMNS = [
   "Date", "Payment Source", "Description", "Expense Category", "Tax category", "Withdrawal (HST)", "Deposit (HST)",
@@ -16,6 +16,16 @@ export type RegisterItem = {
   account_id: string | null;
   account_name: string | null;
   source_record_id: string | null;
+  /** debit (money out) or credit (money in). */
+  direction?: string | null;
+  /** Who set the category: "user", "rule", "builtin" (the merchant list); null when uncategorized. */
+  category_source?: "user" | "rule" | "builtin" | null;
+  use_type?: "business" | "personal";
+  flagged?: boolean;
+  flag_note?: string | null;
+  edited?: boolean;
+  /** The values as posted, once the transaction has been edited. */
+  as_posted?: { transaction_date: string | null; description: string | null; amount_minor: number | null; direction: string | null } | null;
 };
 /** Totals of every match in one currency (not just the page). */
 export type CurrencyTotals = { currency: string; count: number; money_out_minor: number; money_in_minor: number; amount_unknown_count: number };
@@ -31,13 +41,13 @@ export const SORTABLE_COLUMNS: Partial<Record<number, SortKey>> = { 0: "date", 1
 export const PAGE_SIZES = [50, 200, 1000] as const;
 /** What the register shows, as typed: ``search`` (description, or an amount as shown), ``category`` ("" all, "none"
  * uncategorized, or an ID), ``account``, inclusive ISO dates, ``direction`` ("" both, "out", "in"), amounts as typed
- * (dollars), the sort and the page size. */
+ * (dollars), only flagged rows, business or personal use, the sort and the page size. */
 export type RegisterFilter = {
   search: string; category: string; account: string; dateFrom: string; dateTo: string; direction: "" | "out" | "in";
-  amountMin: string; amountMax: string; sort: SortKey; dir: "asc" | "desc"; pageSize: number;
+  amountMin: string; amountMax: string; flagged: boolean; use: "" | "business" | "personal"; sort: SortKey; dir: "asc" | "desc"; pageSize: number;
 };
 export const NO_FILTER: RegisterFilter = {
-  search: "", category: "", account: "", dateFrom: "", dateTo: "", direction: "", amountMin: "", amountMax: "", sort: "date", dir: "desc", pageSize: 50,
+  search: "", category: "", account: "", dateFrom: "", dateTo: "", direction: "", amountMin: "", amountMax: "", flagged: false, use: "", sort: "date", dir: "desc", pageSize: 50,
 };
 export type RegisterView = { scopeId: string; page: number; data: RegisterPage | null; loading: boolean; error: string; filter: RegisterFilter };
 export type CategoryChangeResult = { changed: number; unchanged: number; rules_saved: number; also_applied?: number };
@@ -103,6 +113,8 @@ function filterParams(filter: RegisterFilter): URLSearchParams {
   set("direction", filter.direction);
   set("amount_min", parseAmount(filter.amountMin));
   set("amount_max", parseAmount(filter.amountMax));
+  if (filter.flagged) params.set("flagged", "true");
+  set("use", filter.use);
   return params;
 }
 

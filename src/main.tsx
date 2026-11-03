@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
@@ -14,6 +14,7 @@ import { amountText, createTransferLoader, decisionRequest, gapText, legText, tr
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { asPostedText, categorySource, editBody, editDraft as transactionDraft, editPath, useLabel, type EditBody, type EditDraft } from "./transactionEdit";
 import { batchPanelPaths, createLatestGuard, duplicateRowsResultText, excludeDuplicateRowsLabel, excludeDuplicateRowsPath, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, coveredRulesText, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
@@ -204,6 +205,8 @@ function App() {
   const savedCategories = useRef(new Map<string, string>());
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [ledgerMessage, setLedgerMessage] = useState("");
+  // The one transaction open for editing (its values as typed and its review note); saved straight away, not staged.
+  const [editingTx, setEditingTx] = useState<{ id: string; draft: EditDraft; note: string } | null>(null);
   const [summaryView, setSummaryView] = useState<SummaryView>({ scopeId: "", range: { from: "", to: "" }, data: null, loading: false, error: "" });
   const [summaryRange, setSummaryRange] = useState<DateRange>({ from: "", to: "" });
   const summaryLoader = useRef<SummaryLoader | null>(null);
@@ -1312,6 +1315,36 @@ function App() {
     }
   };
 
+  /** Save one change to one posted transaction right away (an edit, its flag, its B/P use), then show the register again. */
+  const patchTransaction = async (id: string, body: EditBody | { flagged?: boolean; flag_note?: string | null; use_type?: string }, done: string) => {
+    setLedgerBusy(true);
+    setLedgerMessage("");
+    try {
+      await request(backendConfig, editPath(scopeId, id), { method: "PATCH", body: JSON.stringify(body) });
+      setLedgerMessage(done);
+      if (editingTx?.id === id && !("flagged" in body) && !("use_type" in body)) setEditingTx(null);
+      void registerLoader.current?.reload();
+      if ("amount_minor" in body || "direction" in body || "transaction_date" in body) {
+        void summaryLoader.current?.reload();
+        void periodLoader.current?.reload();
+      }
+    } catch (reason) {
+      setLedgerMessage(`Nothing was changed: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setLedgerBusy(false);
+    }
+  };
+
+  const saveEdit = async (item: RegisterPage["items"][number]) => {
+    if (!editingTx) return;
+    const result = editBody(item, editingTx.draft);
+    if ("problem" in result) {
+      setLedgerMessage(result.problem);
+      return;
+    }
+    await patchTransaction(item.id, result.body, "Transaction saved. Its values as posted are kept.");
+  };
+
   const saveLedgerChanges = async () => {
     if (!pendingCategories.size) return;
     const scope = scopeId;
@@ -1854,7 +1887,8 @@ function App() {
               <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER</span><h2>Transaction register</h2></div>
               <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
             </div>
-            <p className="accounts-intro">Posted transactions exactly as stored, newest first; click a column heading to sort by it, again to reverse. Filters apply as you type and the totals cover every match. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Changes are kept on screen until you click Save changes. Amounts, dates and tax stay as posted.</p>
+            <p className="accounts-intro">Posted transactions exactly as stored, newest first; click a column heading to sort by it, again to reverse. Filters apply as you type and the totals cover every match. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Category changes are kept on screen until you click Save changes. To correct a transaction's date, description or amount, click ✎ on its row; the values as posted are kept. B/P marks a transaction as business or personal, and ⚑ flags it for review; both save at once.</p>
+            <div className="source-legend" aria-label="Category colours"><span className="source-swatch source-user" /> Chosen by you <span className="source-swatch source-rule" /> Set by a vendor rule <span className="source-swatch source-builtin" /> Set by the merchant list</div>
             <div className="register-toolbar">
               <input type="search" aria-label="Search descriptions" placeholder="Search descriptions or amounts, e.g. Khorak or 45.20" value={registerDraft.search} onChange={(e) => editDraft({ search: e.target.value })} disabled={!serviceOnline} />
               <select aria-label="Show category" value={registerDraft.category} onChange={(e) => editDraft({ category: e.target.value })} disabled={!serviceOnline}>
@@ -1878,6 +1912,12 @@ function App() {
               </select>
               <label>Amount from<input inputMode="decimal" aria-label="Amount from" placeholder="0.00" value={registerDraft.amountMin} onChange={(e) => editDraft({ amountMin: e.target.value })} disabled={!serviceOnline} /></label>
               <label>to<input inputMode="decimal" aria-label="Amount to" placeholder="any" value={registerDraft.amountMax} onChange={(e) => editDraft({ amountMax: e.target.value })} disabled={!serviceOnline} /></label>
+              <select aria-label="Business or personal" value={registerDraft.use} onChange={(e) => editDraft({ use: e.target.value as RegisterFilter["use"] })} disabled={!serviceOnline}>
+                <option value="">Business and personal</option>
+                <option value="business">Business only</option>
+                <option value="personal">Personal only</option>
+              </select>
+              <label className="checkbox-label"><input type="checkbox" checked={registerDraft.flagged} onChange={(e) => editDraft({ flagged: e.target.checked })} disabled={!serviceOnline} /> Flagged only</label>
               <button className="subtle-button" onClick={() => setRegisterDraft({ ...NO_FILTER, sort: registerDraft.sort, dir: registerDraft.dir, pageSize: registerDraft.pageSize })} disabled={!isFiltered(registerDraft)}>Clear filters</button>
             </div>
             {registerFilterProblem && <div className="detail-empty register-error">{registerFilterProblem}</div>}
@@ -1919,6 +1959,7 @@ function App() {
                     <th scope="col" className="select-cell"><input type="checkbox" aria-label="Select all on this page" checked={registerPageSelection === "all"}
                       ref={(box) => { if (box) box.indeterminate = registerPageSelection === "some"; }}
                       onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, registerPageIds, e.target.checked))} disabled={ledgerBusy} /></th>
+                    <th scope="col" className="tools-cell">B/P · Review</th>
                     {REGISTER_COLUMNS.map((column, index) => {
                       const key = SORTABLE_COLUMNS[index];
                       if (!key) return <th key={column} scope="col">{column}</th>;
@@ -1935,11 +1976,26 @@ function App() {
                       const current = shownCategory(pendingCategories, item);
                       const savedInactive = !!saved && !activeCategories.some((category) => category.id === saved);
                       const unsaved = pendingCategories.has(item.id) && current !== saved;
+                      const source = unsaved ? null : categorySource(item.category_source);
+                      const use = useLabel(item.use_type ?? "personal");
+                      const posted = asPostedText(item);
+                      const open = editingTx?.id === item.id ? editingTx : null;
                       return (
-                        <tr key={item.id} className={`${ledgerSelection.has(item.id) ? "selected-row" : ""} ${unsaved ? "unsaved-row" : ""}`}>
+                        <Fragment key={item.id}>
+                        <tr className={`${ledgerSelection.has(item.id) ? "selected-row" : ""} ${unsaved ? "unsaved-row" : ""} ${item.flagged ? "flagged-row" : ""}`}>
                           <td className="select-cell"><input type="checkbox" aria-label={`Select ${cells[0]} ${cells[2]}`} checked={ledgerSelection.has(item.id)} onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, [item.id], e.target.checked))} disabled={ledgerBusy} /></td>
+                          <td className="tools-cell">
+                            <button className={`use-pill use-${item.use_type ?? "personal"}`} title={use.title} aria-label={`${use.title} ${cells[0]} ${cells[2]}`} disabled={ledgerBusy || !serviceOnline}
+                              onClick={() => void patchTransaction(item.id, { use_type: use.next }, `Marked as ${use.next}.`)}>{use.letter}</button>
+                            <button className={`flag-button ${item.flagged ? "on" : ""}`} aria-pressed={!!item.flagged} disabled={ledgerBusy || !serviceOnline}
+                              title={item.flagged ? `Flagged for review${item.flag_note ? `: ${item.flag_note}` : ""}. Click to clear.` : "Flag for review"}
+                              aria-label={`${item.flagged ? "Clear review flag" : "Flag for review"} ${cells[0]} ${cells[2]}`}
+                              onClick={() => void patchTransaction(item.id, { flagged: !item.flagged }, item.flagged ? "Review flag cleared." : "Flagged for review.")}>⚑</button>
+                            <button className="edit-button" title="Edit this transaction" aria-label={`Edit ${cells[0]} ${cells[2]}`} aria-expanded={!!open} disabled={ledgerBusy || !serviceOnline}
+                              onClick={() => setEditingTx(open ? null : { id: item.id, draft: transactionDraft(item), note: item.flag_note ?? "" })}>✎</button>
+                          </td>
                           {cells.map((cell, index) => index === 3
-                            ? <td key={index} className="category-cell">
+                            ? <td key={index} className={`category-cell ${source?.className ?? ""}`} title={source?.title}>
                                 <select aria-label={`Expense category for ${cells[0]} ${cells[2]}`} value={current} disabled={ledgerBusy || !serviceOnline}
                                   title={unsaved ? `Not saved yet. Saved category: ${cell}` : undefined}
                                   onChange={(e) => stageLedgerCategory([item.id], e.target.value)}>
@@ -1948,8 +2004,30 @@ function App() {
                                   {activeCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
                                 </select>
                               </td>
-                            : <td key={index} className={index === 0 ? "date-cell" : index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}
+                            : index === 2
+                              ? <td key={index}>{cell}{posted && <span className="edited-mark" title={posted} aria-label={posted}> ✎</span>}{item.flag_note && <span className="flag-note" title={item.flag_note}> · {item.flag_note}</span>}</td>
+                              : <td key={index} className={index === 0 ? "date-cell" : index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}
                         </tr>
+                        {open && (
+                          <tr className="edit-row"><td colSpan={REGISTER_COLUMNS.length + 2}>
+                            <div className="edit-form" role="group" aria-label={`Edit ${cells[0]} ${cells[2]}`}>
+                              <label>Date<input type="date" value={open.draft.transaction_date} onChange={(e) => setEditingTx({ ...open, draft: { ...open.draft, transaction_date: e.target.value } })} disabled={ledgerBusy} /></label>
+                              <label className="wide">Description<input value={open.draft.description} maxLength={500} onChange={(e) => setEditingTx({ ...open, draft: { ...open.draft, description: e.target.value } })} disabled={ledgerBusy} /></label>
+                              <label>Amount ({item.currency})<input inputMode="decimal" value={open.draft.amount} onChange={(e) => setEditingTx({ ...open, draft: { ...open.draft, amount: e.target.value } })} disabled={ledgerBusy} /></label>
+                              <label>Money<select value={open.draft.direction} onChange={(e) => setEditingTx({ ...open, draft: { ...open.draft, direction: e.target.value } })} disabled={ledgerBusy}>
+                                <option value="debit">Out</option><option value="credit">In</option></select></label>
+                              <button className="primary-button" onClick={() => void saveEdit(item)} disabled={ledgerBusy || !serviceOnline}>Save transaction</button>
+                              <button className="subtle-button" onClick={() => setEditingTx(null)} disabled={ledgerBusy}>Cancel</button>
+                            </div>
+                            <div className="edit-form" role="group" aria-label="Review flag">
+                              <label className="wide">Review note<input value={open.note} maxLength={500} placeholder="Why does this need a look?" onChange={(e) => setEditingTx({ ...open, note: e.target.value })} disabled={ledgerBusy} /></label>
+                              <button className="subtle-button" disabled={ledgerBusy || !serviceOnline}
+                                onClick={() => void patchTransaction(item.id, { flagged: true, flag_note: open.note.trim() || null }, "Flagged for review.")}>{item.flagged ? "Save note" : "Flag with this note"}</button>
+                            </div>
+                            <p className="review-hint">{posted || "Not edited since it was posted."} Tax is worked out again from this transaction's own tax setting; undetermined tax stays undetermined.</p>
+                          </td></tr>
+                        )}
+                        </Fragment>
                       );
                     })}
                   </tbody>
