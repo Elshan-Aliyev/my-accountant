@@ -13,7 +13,8 @@ import packageJson from "../package.json";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
-import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, formatSignedMinor, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { dismissPath, dismissUntickedText, duplicatesPath, initialTicks, removeConfirmText, removePath, removeProblem, removedResultText, summaryText, tickExtras, untickedGroups, type DuplicateGroup, type DuplicateResult } from "./duplicates";
 import { asPostedText, categorySource, editBody, editDraft as transactionDraft, editPath, useLabel, type EditBody, type EditDraft } from "./transactionEdit";
 import { batchPanelPaths, createLatestGuard, duplicateRowsResultText, excludeDuplicateRowsLabel, excludeDuplicateRowsPath, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
 import { applyCategoryChange, categoryLabel, coveredRulesText, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
@@ -207,6 +208,9 @@ function App() {
   const [ledgerMessage, setLedgerMessage] = useState("");
   // The one transaction open for editing (its values as typed and its review note); saved straight away, not staged.
   const [editingTx, setEditingTx] = useState<{ id: string; draft: EditDraft; note: string } | null>(null);
+  // The duplicate check: groups found for one scope (null = panel closed) and the copies ticked for removal.
+  const [duplicates, setDuplicates] = useState<{ scopeId: string; groups: DuplicateGroup[] } | null>(null);
+  const [duplicateTicks, setDuplicateTicks] = useState<Set<string>>(new Set());
   const [summaryView, setSummaryView] = useState<SummaryView>({ scopeId: "", range: { from: "", to: "" }, data: null, loading: false, error: "" });
   const [summaryRange, setSummaryRange] = useState<DateRange>({ from: "", to: "" });
   const summaryLoader = useRef<SummaryLoader | null>(null);
@@ -1335,6 +1339,70 @@ function App() {
     }
   };
 
+  /** Run the duplicate check; the suggested extra copies start ticked. Nothing changes until Remove ticked. */
+  const findDuplicates = async (keepMessage = false) => {
+    const scope = scopeId;
+    setLedgerBusy(true);
+    if (!keepMessage) setLedgerMessage("");
+    try {
+      const result = await request<DuplicateResult>(backendConfig, duplicatesPath(scope));
+      setDuplicates({ scopeId: scope, groups: result.groups });
+      setDuplicateTicks(initialTicks(result.groups));
+    } catch (reason) {
+      setLedgerMessage(`The duplicate check could not run: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setLedgerBusy(false);
+    }
+  };
+
+  /** Remove (or restore) transactions, then refresh the register, the summaries and, when open, the duplicate check. */
+  const changeRemoved = async (ids: string[], restore: boolean, done: string) => {
+    setLedgerBusy(true);
+    setLedgerMessage("");
+    try {
+      await request(backendConfig, removePath(scopeId, restore), { method: "POST", body: JSON.stringify({ transaction_ids: ids }) });
+      setLedgerMessage(done);
+      setLedgerSelection(new Set());
+      void registerLoader.current?.reload();
+      void summaryLoader.current?.reload();
+      void periodLoader.current?.reload();
+    } catch (reason) {
+      setLedgerMessage(`Nothing was changed: ${reason instanceof Error ? reason.message : "request failed"}`);
+      return;
+    } finally {
+      setLedgerBusy(false);
+    }
+    if (duplicates) await findDuplicates(true);
+  };
+
+  const removeTicked = async () => {
+    const groups = duplicates?.groups ?? [];
+    const problem = removeProblem(groups, duplicateTicks);
+    if (problem) {
+      setLedgerMessage(problem);
+      return;
+    }
+    if (!(await ask(removeConfirmText(duplicateTicks.size)))) return;
+    await changeRemoved([...duplicateTicks], false, removedResultText(duplicateTicks.size));
+  };
+
+  /** Mark groups as not duplicates so they are not suggested again. */
+  const dismissGroups = async (groups: DuplicateGroup[]) => {
+    setLedgerBusy(true);
+    setLedgerMessage("");
+    try {
+      for (const group of groups) {
+        await request(backendConfig, dismissPath(scopeId), { method: "POST", body: JSON.stringify({ transaction_ids: group.items.map((item) => item.id) }) });
+      }
+      setLedgerMessage(`${groups.length} group${groups.length === 1 ? "" : "s"} marked as not duplicates.`);
+    } catch (reason) {
+      setLedgerMessage(`Not every group could be marked: ${reason instanceof Error ? reason.message : "request failed"}`);
+    } finally {
+      setLedgerBusy(false);
+    }
+    await findDuplicates(true);
+  };
+
   const saveEdit = async (item: RegisterPage["items"][number]) => {
     if (!editingTx) return;
     const result = editBody(item, editingTx.draft);
@@ -1901,6 +1969,7 @@ function App() {
                 {visibleAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_active ? "" : " (inactive)"}</option>)}
               </select>
               <button className="subtle-button" title="Find uncategorized transactions that your saved category rules cover, and fill them in for you to check and save" onClick={() => void applyRulesToUncategorized()} disabled={!serviceOnline || ledgerBusy}>Apply rules to uncategorized</button>
+              <button className="subtle-button" title="Find transactions that look like the same transaction posted twice" onClick={() => void findDuplicates()} disabled={!serviceOnline || ledgerBusy}>Find duplicates</button>
             </div>
             <div className="register-toolbar register-filters">
               <label>From<input type="date" aria-label="Register from date" value={registerDraft.dateFrom} onChange={(e) => editDraft({ dateFrom: e.target.value })} disabled={!serviceOnline} /></label>
@@ -1918,6 +1987,7 @@ function App() {
                 <option value="personal">Personal only</option>
               </select>
               <label className="checkbox-label"><input type="checkbox" checked={registerDraft.flagged} onChange={(e) => editDraft({ flagged: e.target.checked })} disabled={!serviceOnline} /> Flagged only</label>
+              <label className="checkbox-label" title="Show the duplicate copies you removed, to restore them"><input type="checkbox" checked={registerDraft.removed} onChange={(e) => editDraft({ removed: e.target.checked })} disabled={!serviceOnline} /> Show removed</label>
               <button className="subtle-button" onClick={() => setRegisterDraft({ ...NO_FILTER, sort: registerDraft.sort, dir: registerDraft.dir, pageSize: registerDraft.pageSize })} disabled={!isFiltered(registerDraft)}>Clear filters</button>
             </div>
             {registerFilterProblem && <div className="detail-empty register-error">{registerFilterProblem}</div>}
@@ -1950,6 +2020,43 @@ function App() {
               </div>
             )}
             {ledgerMessage && <div className="detail-empty" role="status">{ledgerMessage}</div>}
+            {duplicates && duplicates.scopeId === scopeId && (
+              <div className="duplicates-panel" role="region" aria-label="Possible duplicates">
+                <div className="duplicates-head">
+                  <strong>{summaryText(duplicates.groups, duplicateTicks)}</strong>
+                  <span>Likely copies are ticked for you; the copy marked Keep stays. Tick or untick, then remove them all at once.</span>
+                </div>
+                {duplicates.groups.map((group) => (
+                  <div className={`duplicate-group ${group.confidence}`} key={group.keep_id}>
+                    <div className="duplicate-group-head">
+                      <span className={`confidence ${group.confidence}`}>{group.confidence === "likely" ? "Likely duplicate" : `Possible · ${group.similarity}% alike`}</span>
+                      <button className="subtle-button" onClick={() => setDuplicateTicks(tickExtras(duplicateTicks, group))} disabled={ledgerBusy}>Tick extra copies</button>
+                      <button className="subtle-button" onClick={() => void dismissGroups([group])} disabled={ledgerBusy}>Not duplicates</button>
+                    </div>
+                    {group.items.map((item) => (
+                      <label className="duplicate-item" key={item.id}>
+                        <input type="checkbox" checked={duplicateTicks.has(item.id)} disabled={ledgerBusy || item.in_transfer}
+                          title={item.in_transfer ? "Part of a confirmed transfer, so it is kept" : "Remove this copy"}
+                          onChange={(e) => setDuplicateTicks((current) => { const next = new Set(current); if (e.target.checked) next.add(item.id); else next.delete(item.id); return next; })} />
+                        <span className="date-cell">{item.transaction_date ?? "—"}</span>
+                        <span className="duplicate-description">{item.description}</span>
+                        <span>{item.account_name ?? "—"}</span>
+                        <span>{item.category ?? "Uncategorized"}</span>
+                        <span className="amount">{item.direction === "debit" ? "out" : "in"} {formatSignedMinor(item.amount_minor)} {item.currency}</span>
+                        {item.id === group.keep_id && <span className="keep-tag">Keep</span>}
+                      </label>
+                    ))}
+                  </div>
+                ))}
+                <div className="duplicates-actions">
+                  <button className="primary-button" onClick={() => void removeTicked()} disabled={ledgerBusy || !serviceOnline || !duplicateTicks.size}>Remove {duplicateTicks.size} ticked</button>
+                  <button className="subtle-button" disabled={ledgerBusy || !serviceOnline || !untickedGroups(duplicates.groups, duplicateTicks).length}
+                    onClick={() => { const groups = untickedGroups(duplicates.groups, duplicateTicks); void ask(dismissUntickedText(groups.length)).then((ok) => { if (ok) void dismissGroups(groups); }); }}>
+                    Not duplicates: all groups with nothing ticked</button>
+                  <button className="subtle-button" onClick={() => setDuplicates(null)} disabled={ledgerBusy}>Close</button>
+                </div>
+              </div>
+            )}
             {!activeCategories.length && serviceOnline && !categoriesLoading && <div className="detail-empty">No active categories in this scope yet. Add them in <a href={settingsHash("categories")}>Settings → Categories and rules</a>.</div>}
             {registerMessage && <div className={`detail-empty ${visibleRegister.error ? "register-error" : ""}`}>{registerMessage}</div>}
             {!!visibleRegister.data?.items.length && (
@@ -1985,6 +2092,10 @@ function App() {
                         <tr className={`${ledgerSelection.has(item.id) ? "selected-row" : ""} ${unsaved ? "unsaved-row" : ""} ${item.flagged ? "flagged-row" : ""}`}>
                           <td className="select-cell"><input type="checkbox" aria-label={`Select ${cells[0]} ${cells[2]}`} checked={ledgerSelection.has(item.id)} onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, [item.id], e.target.checked))} disabled={ledgerBusy} /></td>
                           <td className="tools-cell">
+                            {visibleRegister.filter.removed
+                              ? <button className="restore-button" title="Put this transaction back in the ledger" aria-label={`Restore ${cells[0]} ${cells[2]}`} disabled={ledgerBusy || !serviceOnline}
+                                  onClick={() => void changeRemoved([item.id], true, "Transaction restored to the ledger.")}>Restore</button>
+                              : <>
                             <button className={`use-pill use-${item.use_type ?? "personal"}`} title={use.title} aria-label={`${use.title} ${cells[0]} ${cells[2]}`} disabled={ledgerBusy || !serviceOnline}
                               onClick={() => void patchTransaction(item.id, { use_type: use.next }, `Marked as ${use.next}.`)}>{use.letter}</button>
                             <button className={`flag-button ${item.flagged ? "on" : ""}`} aria-pressed={!!item.flagged} disabled={ledgerBusy || !serviceOnline}
@@ -1993,6 +2104,7 @@ function App() {
                               onClick={() => void patchTransaction(item.id, { flagged: !item.flagged }, item.flagged ? "Review flag cleared." : "Flagged for review.")}>⚑</button>
                             <button className="edit-button" title="Edit this transaction" aria-label={`Edit ${cells[0]} ${cells[2]}`} aria-expanded={!!open} disabled={ledgerBusy || !serviceOnline}
                               onClick={() => setEditingTx(open ? null : { id: item.id, draft: transactionDraft(item), note: item.flag_note ?? "" })}>✎</button>
+                              </>}
                           </td>
                           {cells.map((cell, index) => index === 3
                             ? <td key={index} className={`category-cell ${source?.className ?? ""}`} title={source?.title}>

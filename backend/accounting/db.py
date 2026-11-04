@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -946,6 +946,32 @@ def _migration_15(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[15] = _migration_15
+
+
+def _migration_16(connection: sqlite3.Connection) -> None:
+    """Duplicates: a posted transaction can be removed (hidden, never deleted) and groups can be marked not duplicates.
+
+    Additive only. A removed transaction keeps every value and its source, so it still counts when a statement is
+    imported again, and it can be restored; everything that reads the ledger leaves it out. A dismissal records
+    that two transactions are not duplicates of each other (IDs in sorted order), so they are not suggested again.
+    """
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        ALTER TABLE transactions ADD COLUMN removed_at TEXT;
+        ALTER TABLE transactions ADD COLUMN removed_reason TEXT CHECK (removed_reason IS NULL OR removed_reason IN ('duplicate'));
+        CREATE TABLE duplicate_dismissals (
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            first_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+            second_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            PRIMARY KEY (first_id, second_id),
+            CHECK (first_id < second_id)
+        );
+        """
+    )
+
+
+_MIGRATIONS[16] = _migration_16
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

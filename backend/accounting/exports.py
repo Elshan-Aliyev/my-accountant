@@ -58,7 +58,7 @@ def _selection(connection: sqlite3.Connection, scope_id: str, date_from: str | N
         raise ValueError("date_from must not be after date_to")
     if connection.execute("SELECT 1 FROM accounting_scopes WHERE id = ?", (scope_id,)).fetchone() is None:
         raise ExportError(NOT_FOUND, 404)
-    dates, params = "", []
+    dates, params = "AND t.removed_at IS NULL ", []  # removed (duplicate) transactions are not part of the ledger
     if date_from:
         dates, params = dates + "AND t.transaction_date >= ? ", params + [date_from]
     if date_to:

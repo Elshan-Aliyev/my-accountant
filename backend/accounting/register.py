@@ -12,6 +12,7 @@ Filters (all optional, combined with AND), like a spreadsheet's column filters:
 - ``category``: a category ID, or ``none`` for uncategorized rows; ``account``: an account ID;
 - ``date_from`` / ``date_to``: inclusive ISO dates; ``direction``: ``out`` (withdrawals) or ``in`` (deposits);
 - ``amount_min`` / ``amount_max``: inclusive, in minor units, on the amount whichever its direction;
+- ``removed``: the removed transactions instead of the ledger (removed ones are otherwise left out);
 - ``flagged``: only rows flagged for review; ``use``: ``business`` or ``personal`` (a row without its own
   choice counts as the scope's type).
 
@@ -82,6 +83,7 @@ class RegisterQuery:
     dir: str = "desc"
     flagged: bool = False
     use: str | None = None
+    removed: bool = False
 
     def validate(self) -> None:
         """Raise ValueError (HTTP 422) for a malformed filter or sort."""
@@ -112,7 +114,7 @@ def _casefold(text: Any) -> Any:
 def _filters(connection: sqlite3.Connection, query: RegisterQuery, scope_type: str) -> tuple[str, list[Any]]:
     """The full FROM/WHERE text (one ``?`` for the scope first) and the filter parameters."""
     connection.create_function("casefold", 1, _casefold, deterministic=True)
-    where, params = "", []
+    where, params = " AND t.removed_at IS NOT NULL" if query.removed else " AND t.removed_at IS NULL", []
     if query.search and query.search.strip():
         text = query.search.strip()
         figure = re.sub(r"[\s$,]", "", text)

@@ -27,7 +27,7 @@ TRANSACTION_NOT_FOUND = "Transaction not found"
 SCOPE_NOT_FOUND = "Scope not found"
 DUPLICATE_TRANSACTION = "Each transaction can be changed only once per save."
 _UNCATEGORIZED = ("SELECT id, description, original_currency, withdrawal_hst_minor, deposit_hst_minor FROM transactions "
-                  "WHERE scope_id = ? AND category_id IS NULL ORDER BY transaction_date DESC, rowid DESC")
+                  "WHERE scope_id = ? AND category_id IS NULL AND removed_at IS NULL ORDER BY transaction_date DESC, rowid DESC")
 
 
 def _require_scope(connection: sqlite3.Connection, scope_id: str) -> None:
@@ -60,7 +60,7 @@ def save_transaction_categories(connection: sqlite3.Connection, scope_id: str, c
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         for row in connection.execute(
-                f"SELECT id, description, category_id FROM transactions WHERE scope_id = ? AND id IN ({','.join('?' * len(chunk))})",
+                f"SELECT id, description, category_id FROM transactions WHERE scope_id = ? AND removed_at IS NULL AND id IN ({','.join('?' * len(chunk))})",
                 (scope_id, *chunk)):
             rows[row["id"]] = row
     if len(rows) != len(ids):

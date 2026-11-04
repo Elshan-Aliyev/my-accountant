@@ -46,6 +46,7 @@ from accounting.tax import (
     rename_tax_category,
 )
 from accounting.posting import PostingError, post_batch
+from accounting.duplicates import DuplicateError, dismiss_group, find_duplicates, remove_transactions, restore_transactions
 from accounting.transaction_edits import EditError, edit_transaction
 from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
 from accounting.ledger_categories import rule_matches, save_transaction_categories
@@ -209,6 +210,11 @@ class TransactionEdit(BaseModel):
     flagged: StrictBool | None = None
     flag_note: str | None = Field(default=None, max_length=500)
     use_type: Literal["business", "personal"] | None = None
+
+
+class TransactionIds(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    transaction_ids: list[str] = Field(min_length=1, max_length=MAX_MATCHING_IDS)
 
 
 class RuleCreate(BaseModel):
@@ -664,8 +670,9 @@ def register_query(
     dir: str = Query(default="desc", max_length=4),
     flagged: bool = Query(default=False),
     use: str | None = Query(default=None, max_length=10),
+    removed: bool = Query(default=False),
 ) -> RegisterQuery:
-    return RegisterQuery(search, category, account, date_from, date_to, direction, amount_min, amount_max, sort, dir, flagged, use)
+    return RegisterQuery(search, category, account, date_from, date_to, direction, amount_min, amount_max, sort, dir, flagged, use, removed)
 
 
 @app.get("/scopes/{scope_id}/transactions")
@@ -706,6 +713,38 @@ def save_transaction_category_changes(scope_id: str, request: TransactionCategor
             return save_transaction_categories(connection, scope_id, changes, request.remember, request.apply_to_uncategorized)
     except CategoryError as exc:
         raise _category_error(exc) from exc
+
+
+def _duplicate_call(call, scope_id: str, *args) -> dict:
+    try:
+        with _connection() as connection:
+            return call(connection, scope_id, *args)
+    except DuplicateError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/duplicates")
+def get_duplicates(scope_id: str) -> dict:
+    """Groups of posted transactions that look like the same transaction posted twice. Changes nothing."""
+    return _duplicate_call(find_duplicates, scope_id)
+
+
+@app.post("/scopes/{scope_id}/duplicates/dismiss")
+def post_duplicates_dismiss(scope_id: str, request: TransactionIds) -> dict:
+    """Record that these transactions are not duplicates, so they are not suggested together again."""
+    return _duplicate_call(dismiss_group, scope_id, request.transaction_ids)
+
+
+@app.post("/scopes/{scope_id}/transactions/remove")
+def post_remove_transactions(scope_id: str, request: TransactionIds) -> dict:
+    """Remove duplicate copies from the ledger (kept in history, can be restored). All or none."""
+    return _duplicate_call(remove_transactions, scope_id, request.transaction_ids)
+
+
+@app.post("/scopes/{scope_id}/transactions/restore")
+def post_restore_transactions(scope_id: str, request: TransactionIds) -> dict:
+    """Put removed transactions back in the ledger. All or none."""
+    return _duplicate_call(restore_transactions, scope_id, request.transaction_ids)
 
 
 @app.patch("/scopes/{scope_id}/transactions/{transaction_id}")

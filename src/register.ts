@@ -41,13 +41,14 @@ export const SORTABLE_COLUMNS: Partial<Record<number, SortKey>> = { 0: "date", 1
 export const PAGE_SIZES = [50, 200, 1000] as const;
 /** What the register shows, as typed: ``search`` (description, or an amount as shown), ``category`` ("" all, "none"
  * uncategorized, or an ID), ``account``, inclusive ISO dates, ``direction`` ("" both, "out", "in"), amounts as typed
- * (dollars), only flagged rows, business or personal use, the sort and the page size. */
+ * (dollars), only flagged rows, business or personal use, removed (duplicate) rows instead of the ledger, the sort
+ * and the page size. */
 export type RegisterFilter = {
   search: string; category: string; account: string; dateFrom: string; dateTo: string; direction: "" | "out" | "in";
-  amountMin: string; amountMax: string; flagged: boolean; use: "" | "business" | "personal"; sort: SortKey; dir: "asc" | "desc"; pageSize: number;
+  amountMin: string; amountMax: string; flagged: boolean; use: "" | "business" | "personal"; removed: boolean; sort: SortKey; dir: "asc" | "desc"; pageSize: number;
 };
 export const NO_FILTER: RegisterFilter = {
-  search: "", category: "", account: "", dateFrom: "", dateTo: "", direction: "", amountMin: "", amountMax: "", flagged: false, use: "", sort: "date", dir: "desc", pageSize: 50,
+  search: "", category: "", account: "", dateFrom: "", dateTo: "", direction: "", amountMin: "", amountMax: "", flagged: false, use: "", removed: false, sort: "date", dir: "desc", pageSize: 50,
 };
 export type RegisterView = { scopeId: string; page: number; data: RegisterPage | null; loading: boolean; error: string; filter: RegisterFilter };
 export type CategoryChangeResult = { changed: number; unchanged: number; rules_saved: number; also_applied?: number };
@@ -115,6 +116,7 @@ function filterParams(filter: RegisterFilter): URLSearchParams {
   set("amount_max", parseAmount(filter.amountMax));
   if (filter.flagged) params.set("flagged", "true");
   set("use", filter.use);
+  if (filter.removed) params.set("removed", "true");
   return params;
 }
 

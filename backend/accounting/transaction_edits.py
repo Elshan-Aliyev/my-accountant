@@ -94,7 +94,7 @@ def edit_transaction(connection: sqlite3.Connection, scope_id: str, tx_id: str, 
     """Apply ``changes`` (any of the core fields, ``flagged``/``flag_note``, ``use_type``) all at once or not at all."""
     if not changes:
         raise EditError(NOTHING, 422)
-    row = connection.execute("SELECT * FROM transactions WHERE id = ? AND scope_id = ?", (tx_id, scope_id)).fetchone()
+    row = connection.execute("SELECT * FROM transactions WHERE id = ? AND scope_id = ? AND removed_at IS NULL", (tx_id, scope_id)).fetchone()
     if row is None:
         raise EditError(NOT_FOUND, 404)
     try:

@@ -34,6 +34,7 @@ _CANDIDATES = (
     "FROM transactions w JOIN transactions d ON d.scope_id = w.scope_id "
     "AND d.deposit_hst_minor = w.withdrawal_hst_minor AND d.original_currency = w.original_currency "
     "WHERE w.scope_id = ? AND w.withdrawal_hst_minor > 0 AND COALESCE(w.deposit_hst_minor, 0) = 0 "
+    "AND w.removed_at IS NULL AND d.removed_at IS NULL "
     "AND COALESCE(d.withdrawal_hst_minor, 0) = 0 "
     "AND w.account_id IS NOT NULL AND d.account_id IS NOT NULL AND w.account_id <> d.account_id "
     "AND julianday(w.transaction_date) IS NOT NULL AND julianday(d.transaction_date) IS NOT NULL "

@@ -104,7 +104,7 @@ def _range(connection: sqlite3.Connection, scope_id: str, date_from: str | None,
         raise ValueError("date_from must not be after date_to")
     if connection.execute("SELECT 1 FROM accounting_scopes WHERE id = ?", (scope_id,)).fetchone() is None:
         raise ReportError(NOT_FOUND)
-    dates, params = "", [scope_id]
+    dates, params = "AND t.removed_at IS NULL ", [scope_id]  # removed (duplicate) transactions are not part of the ledger
     if date_from or date_to:
         dates += f"AND {_VALID_DATE} "
     if date_from:
