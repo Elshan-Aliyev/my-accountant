@@ -4,8 +4,8 @@ Four things can be done to a posted transaction from its row in the transaction 
 
 ## Who set the category (colour)
 
-The category cell has a coloured stripe: blue when you chose the category, orange when a vendor rule set it,
-purple when the merchant list set it. Uncategorized rows have no stripe. Hovering the cell says which.
+The category cell is tinted: blue when you chose the category, orange when a vendor rule set it,
+purple when the merchant list set it. Uncategorized rows have no tint. Hovering the cell says which.
 
 - When posting, the source is taken from the row's category: your own choice in review, else its rule, else the merchant list.
 - A category you save in the register counts as yours. Rows filled in by "Apply to all other uncategorized
