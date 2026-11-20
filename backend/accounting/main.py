@@ -47,6 +47,7 @@ from accounting.tax import (
 )
 from accounting.posting import PostingError, post_batch
 from accounting.duplicates import DuplicateError, dismiss_group, find_duplicates, remove_transactions, restore_transactions
+from accounting.todo import TodoError, todo
 from accounting.transaction_edits import EditError, edit_transaction
 from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
 from accounting.ledger_categories import rule_matches, save_transaction_categories
@@ -721,6 +722,16 @@ def _duplicate_call(call, scope_id: str, *args) -> dict:
             return call(connection, scope_id, *args)
     except DuplicateError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/todo")
+def get_todo(scope_id: str) -> dict:
+    """What is waiting for the user in this scope (counts) and the getting-started steps. Changes nothing."""
+    try:
+        with _connection() as connection:
+            return todo(connection, scope_id)
+    except TodoError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/scopes/{scope_id}/duplicates")

@@ -228,3 +228,26 @@ def test_transactions_posted_through_the_workflow_can_be_confirmed(api):
     assert confirm(client, PERSONAL, candidate["out"]["transaction_id"], candidate["in"]["transaction_id"]).status_code == 201
     register = client.get(f"/scopes/{PERSONAL}/transactions").json()
     assert register["total"] == 2 and len(register["columns"]) == 12  # the register is unchanged
+
+
+def test_transfer_suggestions_are_fast_on_a_large_ledger(api):
+    """The To do list and both reports count transfer suggestions on every load."""
+    import time
+
+    from accounting.db import connect
+    from accounting.transfers import candidate_count
+
+    _, db_path, _ = api
+    connection = connect(db_path)
+    connection.executescript(
+        "INSERT INTO bank_accounts(id,scope_id,name,name_key,account_type,currency) VALUES ('big-a','default-personal','Synthetic Big A','synthetic big a','chequing','CAD');"
+        "INSERT INTO bank_accounts(id,scope_id,name,name_key,account_type,currency) VALUES ('big-b','default-personal','Synthetic Big B','synthetic big b','savings','CAD');")
+    connection.executemany(
+        "INSERT INTO transactions(id,scope_id,account_id,transaction_date,description,withdrawal_hst_minor,deposit_hst_minor) VALUES (?,?,?,?,?,?,?)",
+        [(f"big{n}", "default-personal", "big-a" if n % 2 else "big-b", f"2026-{1 + n % 12:02d}-{1 + n % 28:02d}", "Synthetic",
+          (n * 37) % 90000 + 1 if n % 3 else 0, 0 if n % 3 else (n * 37) % 90000 + 1) for n in range(6000)])
+    connection.commit()
+    start = time.perf_counter()
+    candidate_count(connection, "default-personal")
+    assert time.perf_counter() - start < 0.5
+    connection.close()

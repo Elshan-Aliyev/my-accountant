@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -972,6 +972,18 @@ def _migration_16(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[16] = _migration_16
+
+
+def _migration_17(connection: sqlite3.Connection) -> None:
+    """Index deposits by amount, so transfer suggestions look up a withdrawal's matching deposits instead of scanning."""
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        CREATE INDEX transactions_deposit_amount_idx ON transactions(scope_id, deposit_hst_minor, original_currency);
+        """
+    )
+
+
+_MIGRATIONS[17] = _migration_17
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

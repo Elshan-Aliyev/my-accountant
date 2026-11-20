@@ -1,0 +1,38 @@
+/** Help bubbles (the "?" next to complex buttons) and first-use tips (shown until a feature is used or dismissed).
+ * Tips seen are remembered per computer in browser storage; losing that only shows the tips again. */
+
+export type HelpEntry = { title: string; text: string };
+
+export const HELP = {
+  imports: { title: "Importing statements", text: "Choose a folder with your statements (CSV, Excel, PDF or photos). Every file is checked and a verified copy is kept on this computer. Rows are read but nothing reaches your ledger until you review and post them." },
+  todo: { title: "To do", text: "Everything waiting for you in this scope, most urgent first. Each button takes you straight to the work, already filtered. When the list is empty you are caught up." },
+  applyRules: { title: "Apply rules to uncategorized", text: "Your vendor rules fill in categories for uncategorized transactions they recognise. Nothing is saved until you check the highlighted rows and click Save changes." },
+  duplicates: { title: "Find duplicates", text: "Lists transactions that look like the same one posted twice: same amount and direction, close dates, similar description, from different files. Likely copies are ticked; the copy marked Keep stays. Removed copies can be restored with Show removed." },
+  showRemoved: { title: "Show removed", text: "Shows the duplicate copies you removed instead of the ledger, each with a Restore button. Removed copies are not counted anywhere." },
+  tools: { title: "B/P · Review", text: "B/P marks a transaction as business or personal (a label for filtering; it stays in this ledger). ⚑ flags it for a second look. ✎ corrects its date, description or amount; the values as posted are kept." },
+  colours: { title: "Category colours", text: "The category cell shows who set it: blue = you, orange = a vendor rule, purple = the merchant list. No colour = uncategorized." },
+  remember: { title: "Use for future imports", text: "Saves a vendor rule for each merchant you categorized, so its next transactions get the same category automatically. You can edit or stop rules in Settings → Categories and rules." },
+  transfers: { title: "Transfers", text: "Money moving between your own accounts is not spending or income. Confirm a suggested pair so reports show it as a transfer; dismiss it if it is not one." },
+  rules: { title: "Vendor rules", text: "A rule gives every transaction whose description starts with its words the same category. Your own choices always win over rules, and rules win over the built-in merchant list." },
+} satisfies Record<string, HelpEntry>;
+export type HelpId = keyof typeof HELP;
+
+export const TIPS_KEY = "accounting.tips.seen";
+
+export function parseSeen(raw: string | null): Set<string> {
+  try {
+    const value: unknown = JSON.parse(raw ?? "[]");
+    return new Set(Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function serializeSeen(seen: ReadonlySet<string>): string {
+  return JSON.stringify([...seen]);
+}
+
+/** The same set when already seen (so React state does not change), else a new one with ``id``. */
+export function markSeen(seen: Set<string>, id: string): Set<string> {
+  return seen.has(id) ? seen : new Set([...seen, id]);
+}

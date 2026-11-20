@@ -14,6 +14,8 @@ import { amountText, createTransferLoader, decisionRequest, gapText, legText, tr
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, formatSignedMinor, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { HELP, TIPS_KEY, markSeen, parseSeen, serializeSeen, type HelpId } from "./help";
+import { gettingStartedSteps, todoItems, todoPath, type Todo, type TodoItem } from "./todo";
 import { dismissPath, dismissUntickedText, duplicatesPath, initialTicks, removeConfirmText, removePath, removeProblem, removedResultText, summaryText, tickExtras, untickedGroups, type DuplicateGroup, type DuplicateResult } from "./duplicates";
 import { asPostedText, categorySource, editBody, editDraft as transactionDraft, editPath, useLabel, type EditBody, type EditDraft } from "./transactionEdit";
 import { batchPanelPaths, createLatestGuard, duplicateRowsResultText, excludeDuplicateRowsLabel, excludeDuplicateRowsPath, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
@@ -93,6 +95,37 @@ type SourceDocument = {
 };
 
 const ask = (message: string) => confirmAction(message, { inDesktop: isTauri, native: nativeConfirm, browser: (text) => window.confirm(text) });
+
+/** A "?" next to a complex control: click it to read what the control does; click again, elsewhere or Esc to close. */
+function HelpTip({ id }: { id: HelpId }) {
+  const [open, setOpen] = useState(false);
+  const entry = HELP[id];
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: Event) => { if (!(event instanceof KeyboardEvent) || event.key === "Escape") setOpen(false); };
+    const timer = window.setTimeout(() => document.addEventListener("click", close), 0);
+    document.addEventListener("keydown", close);
+    return () => { window.clearTimeout(timer); document.removeEventListener("click", close); document.removeEventListener("keydown", close); };
+  }, [open]);
+  return (
+    <span className="help-tip">
+      <button type="button" className="help-button" aria-label={`Help: ${entry.title}`} aria-expanded={open} onClick={(event) => { event.stopPropagation(); setOpen(!open); }}>?</button>
+      {open && <span className="help-bubble" role="tooltip" onClick={(event) => event.stopPropagation()}><strong>{entry.title}</strong>{entry.text}</span>}
+    </span>
+  );
+}
+
+/** A first-use tip: shown beside a feature until it is used once or the tip is dismissed. */
+function FirstUseTip({ id, seen, onSeen }: { id: HelpId; seen: ReadonlySet<string>; onSeen: (id: string) => void }) {
+  if (seen.has(id)) return null;
+  return (
+    <div className="first-use-tip" role="note">
+      <span className="tip-badge">New</span>
+      <span><strong>{HELP[id].title}.</strong> {HELP[id].text}</span>
+      <button type="button" className="subtle-button" onClick={() => onSeen(id)}>Got it</button>
+    </div>
+  );
+}
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? "Selected folder";
@@ -211,6 +244,18 @@ function App() {
   // The duplicate check: groups found for one scope (null = panel closed) and the copies ticked for removal.
   const [duplicates, setDuplicates] = useState<{ scopeId: string; groups: DuplicateGroup[] } | null>(null);
   const [duplicateTicks, setDuplicateTicks] = useState<Set<string>>(new Set());
+  // What is waiting in the selected scope (the To do list), and the first-use tips already seen on this computer.
+  const [todoView, setTodoView] = useState<{ scopeId: string; data: Todo | null; error: string }>({ scopeId: "", data: null, error: "" });
+  const [tipsSeen, setTipsSeen] = useState<Set<string>>(() => {
+    try { return parseSeen(window.localStorage.getItem(TIPS_KEY)); } catch { return new Set(); }
+  });
+  const seeTip = useCallback((id: string) => setTipsSeen((current) => {
+    const next = markSeen(current, id);
+    if (next !== current) {
+      try { window.localStorage.setItem(TIPS_KEY, serializeSeen(next)); } catch { /* tips just show again next time */ }
+    }
+    return next;
+  }), []);
   const [summaryView, setSummaryView] = useState<SummaryView>({ scopeId: "", range: { from: "", to: "" }, data: null, loading: false, error: "" });
   const [summaryRange, setSummaryRange] = useState<DateRange>({ from: "", to: "" });
   const summaryLoader = useRef<SummaryLoader | null>(null);
@@ -1244,6 +1289,9 @@ function App() {
   const visibleTaxCategories = taxCategories.scopeId === scopeId ? taxCategories.items : [];
   const taxLoading = taxCategories.scopeId !== scopeId || taxCategories.loading;
   // Render-time guard: register rows are only shown for the scope they were loaded for.
+  const visibleTodo = todoView.scopeId === scopeId ? todoView : null;
+  const visibleTodoItems = visibleTodo?.data ? todoItems(visibleTodo.data) : [];
+  const startSteps = visibleTodo?.data ? gettingStartedSteps(visibleTodo.data) : [];
   const visibleRegister: RegisterView = registerView.scopeId === scopeId ? registerView : { scopeId, page: 1, data: null, loading: true, error: "", filter: NO_FILTER };
   const registerMessage = serviceOnline ? registerStatus(visibleRegister) : "Connect to the local service to see transactions.";
   const registerPages = pageCount(visibleRegister.data?.total ?? 0, visibleRegister.data?.page_size ?? visibleRegister.filter.pageSize);
@@ -1321,6 +1369,7 @@ function App() {
 
   /** Save one change to one posted transaction right away (an edit, its flag, its B/P use), then show the register again. */
   const patchTransaction = async (id: string, body: EditBody | { flagged?: boolean; flag_note?: string | null; use_type?: string }, done: string) => {
+    seeTip("tools");
     setLedgerBusy(true);
     setLedgerMessage("");
     try {
@@ -1403,6 +1452,38 @@ function App() {
     await findDuplicates(true);
   };
 
+  const loadTodo = useCallback(async (scope: string) => {
+    if (!scope || !configRef.current.online) return;
+    try {
+      const data = await request<Todo>(configRef.current, todoPath(scope));
+      setTodoView({ scopeId: scope, data, error: "" });
+    } catch (reason) {
+      setTodoView({ scopeId: scope, data: null, error: reason instanceof Error ? reason.message : "The To do list could not be loaded." });
+    }
+  }, []);
+  useEffect(() => { void loadTodo(scopeId); }, [loadTodo, scopeId, serviceOnline, registerView.data, transferView.data, history.items, vendorRules.items, accounts.items]);
+
+  /** Go to a place in the app, scrolling even when the address already points there. */
+  const goTo = (href: string) => {
+    if (window.location.hash === href) setAppView(viewFromHash(href));
+    else window.location.hash = href;
+  };
+
+  const followTodo = async (item: TodoItem) => {
+    const action = item.action;
+    if (action.kind === "go") return goTo(action.href);
+    if (action.kind === "register") {
+      setRegisterDraft({ ...NO_FILTER, sort: registerDraft.sort, dir: registerDraft.dir, pageSize: registerDraft.pageSize, ...action.filter });
+    } else if (action.kind === "duplicates") {
+      seeTip("duplicates");
+      await findDuplicates();
+    } else {
+      seeTip("applyRules");
+      await applyRulesToUncategorized();
+    }
+    goTo("#transaction-register");
+  };
+
   const saveEdit = async (item: RegisterPage["items"][number]) => {
     if (!editingTx) return;
     const result = editBody(item, editingTx.draft);
@@ -1463,7 +1544,8 @@ function App() {
         </div>
         <div className="sidebar-rule" />
         <div className="nav-label">WORKSPACE</div>
-        <a className={`nav-item ${appView.view === "workspace" ? "active" : ""}`} href="#imports"><span className="nav-icon">↥</span> Statement imports</a>
+        <a className={`nav-item ${appView.view === "workspace" ? "active" : ""}`} href="#todo"><span className="nav-icon">✓</span> To do{!!visibleTodoItems.length && <span className="nav-count">{visibleTodoItems.length}</span>}</a>
+        <a className="nav-item" href="#imports"><span className="nav-icon">↥</span> Statement imports</a>
         <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
         <a className="nav-item" href="#transfers"><span className="nav-icon">⇄</span> Transfers</a>
         <a className="nav-item" href="#category-summary"><span className="nav-icon">Σ</span> Category summary</a>
@@ -1479,7 +1561,7 @@ function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div><span className="eyebrow">DOCUMENT CENTER</span><span className="breadcrumb"> / {appView.view === "settings" ? "Settings" : "Imports"}</span></div>
+          <div><span className="eyebrow">DOCUMENT CENTER</span><span className="breadcrumb"> / {appView.view === "settings" ? "Settings" : "Workspace"}</span></div>
           <div className="local-badge"><span className="lock-icon">▣</span> Stored locally</div>
         </header>
 
@@ -1490,9 +1572,9 @@ function App() {
               <h1>Settings</h1>
               <p>Accounts, categories, vendor rules, tax categories and preferences. Everything except Preferences belongs to the selected accounting scope.</p>
             </> : <>
-              <span className="section-kicker">SPRINT 02 · DOCUMENT INTAKE</span>
-              <h1>Statement imports</h1>
-              <p>Scan a folder, extract statement data, and review each document’s import status.</p>
+              <span className="section-kicker">WORKSPACE</span>
+              <h1>Your books</h1>
+              <p>Start with To do: it lists what is waiting. Import statements, review and post them, then check the register and reports. Click ? next to a button to see what it does.</p>
             </>}
           </div>
           <div className="scope-control">
@@ -1559,7 +1641,7 @@ function App() {
           {appView.tab === "categories" && <>
           <section className="accounts-section categories-section">
             <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories</h2></div>
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories <HelpTip id="rules" /></h2></div>
             </div>
             <p className="accounts-intro">Choose a category while reviewing a row. "Remember for this merchant" (on by default) saves a vendor rule, so other rows from the same merchant get the same category, whatever the store number or town. Your own choice on a row always wins. Tax treatment is not set by categories.</p>
             <div className="account-form">
@@ -1730,17 +1812,49 @@ function App() {
         </>}
 
         {appView.view === "workspace" && <>
+          <section className="todo-section" id="todo">
+            <div className="section-heading-row">
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · START HERE</span><h2>To do <HelpTip id="todo" /></h2></div>
+              <button className="subtle-button" onClick={() => void loadTodo(scopeId)} disabled={!serviceOnline}>Refresh <span>↻</span></button>
+            </div>
+            {!serviceOnline && <div className="detail-empty">Connect to the local service to see what is waiting.</div>}
+            {visibleTodo?.error && <div className="detail-empty register-error">{visibleTodo.error}</div>}
+            {!!startSteps.length && (
+              <ol className="start-steps">
+                {startSteps.map((step, index) => (
+                  <li key={step.id} className={step.done ? "done" : ""}>
+                    <span className="step-number">{step.done ? "✓" : index + 1}</span>
+                    <div><strong>{step.title}</strong><p>{step.text}</p></div>
+                    {!step.done && <button className="primary-button" onClick={() => goTo(step.href)}>Start</button>}
+                  </li>
+                ))}
+              </ol>
+            )}
+            {visibleTodo?.data && !startSteps.length && !visibleTodoItems.length && <div className="todo-done">✓ All caught up. Nothing is waiting in this scope.</div>}
+            {!!visibleTodoItems.length && (
+              <ul className="todo-list">
+                {visibleTodoItems.map((item) => (
+                  <li key={item.id}>
+                    <span className="todo-count">{item.count}</span>
+                    <div><strong>{item.text}</strong><p>{item.hint}</p></div>
+                    <button className="subtle-button" onClick={() => void followTodo(item)} disabled={!serviceOnline || ledgerBusy}>{item.button} →</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
           <section className="import-panel" id="imports">
             <div className="panel-intro">
               <div className="upload-illustration"><span>↥</span><i>PDF</i><i>CSV</i></div>
               <div>
-                <div className="panel-title-row"><h2>Import from a folder</h2><span className="private-label">PRIVATE BY DEFAULT</span></div>
+                <div className="panel-title-row"><h2>Import from a folder <HelpTip id="imports" /></h2><span className="private-label">PRIVATE BY DEFAULT</span></div>
                 <p>Choose a folder. Supported files are inspected and hashed before parsing. Unsupported and executable files are rejected.</p>
                 <div className="format-list"><span>CSV</span><span>XLS</span><span>XLSX</span><span>PDF</span><span>JPEG</span></div>
               </div>
             </div>
             <div className="panel-action">
-              <button className="primary-button" onClick={() => void chooseFolder()} disabled={busy || !serviceOnline || !selectedScope}>
+              <button className="primary-button" onClick={() => { seeTip("imports"); void chooseFolder(); }} disabled={busy || !serviceOnline || !selectedScope}>
                 {busy ? <><span className="spinner" /> Working…</> : <>Choose folder <span>→</span></>}
               </button>
               <small>Files remain on this computer.</small>
@@ -1956,7 +2070,9 @@ function App() {
               <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
             </div>
             <p className="accounts-intro">Posted transactions exactly as stored, newest first; click a column heading to sort by it, again to reverse. Filters apply as you type and the totals cover every match. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Category changes are kept on screen until you click Save changes. To correct a transaction's date, description or amount, click ✎ on its row; the values as posted are kept. B/P marks a transaction as business or personal, and ⚑ flags it for review; both save at once.</p>
-            <div className="source-legend" aria-label="Category colours"><span className="source-swatch source-user" /> Chosen by you <span className="source-swatch source-rule" /> Set by a vendor rule <span className="source-swatch source-builtin" /> Set by the merchant list</div>
+            <div className="source-legend" aria-label="Category colours"><span className="source-swatch source-user" /> Chosen by you <span className="source-swatch source-rule" /> Set by a vendor rule <span className="source-swatch source-builtin" /> Set by the merchant list <HelpTip id="colours" /></div>
+            <FirstUseTip id="duplicates" seen={tipsSeen} onSeen={seeTip} />
+            <FirstUseTip id="tools" seen={tipsSeen} onSeen={seeTip} />
             <div className="register-toolbar">
               <input type="search" aria-label="Search descriptions" placeholder="Search descriptions or amounts, e.g. Khorak or 45.20" value={registerDraft.search} onChange={(e) => editDraft({ search: e.target.value })} disabled={!serviceOnline} />
               <select aria-label="Show category" value={registerDraft.category} onChange={(e) => editDraft({ category: e.target.value })} disabled={!serviceOnline}>
@@ -1968,8 +2084,8 @@ function App() {
                 <option value="">All accounts</option>
                 {visibleAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_active ? "" : " (inactive)"}</option>)}
               </select>
-              <button className="subtle-button" title="Find uncategorized transactions that your saved category rules cover, and fill them in for you to check and save" onClick={() => void applyRulesToUncategorized()} disabled={!serviceOnline || ledgerBusy}>Apply rules to uncategorized</button>
-              <button className="subtle-button" title="Find transactions that look like the same transaction posted twice" onClick={() => void findDuplicates()} disabled={!serviceOnline || ledgerBusy}>Find duplicates</button>
+              <button className="subtle-button" title="Find uncategorized transactions that your saved category rules cover, and fill them in for you to check and save" onClick={() => { seeTip("applyRules"); void applyRulesToUncategorized(); }} disabled={!serviceOnline || ledgerBusy}>Apply rules to uncategorized</button><HelpTip id="applyRules" />
+              <button className="subtle-button" title="Find transactions that look like the same transaction posted twice" onClick={() => { seeTip("duplicates"); void findDuplicates(); }} disabled={!serviceOnline || ledgerBusy}>Find duplicates</button><HelpTip id="duplicates" />
             </div>
             <div className="register-toolbar register-filters">
               <label>From<input type="date" aria-label="Register from date" value={registerDraft.dateFrom} onChange={(e) => editDraft({ dateFrom: e.target.value })} disabled={!serviceOnline} /></label>
@@ -1987,7 +2103,7 @@ function App() {
                 <option value="personal">Personal only</option>
               </select>
               <label className="checkbox-label"><input type="checkbox" checked={registerDraft.flagged} onChange={(e) => editDraft({ flagged: e.target.checked })} disabled={!serviceOnline} /> Flagged only</label>
-              <label className="checkbox-label" title="Show the duplicate copies you removed, to restore them"><input type="checkbox" checked={registerDraft.removed} onChange={(e) => editDraft({ removed: e.target.checked })} disabled={!serviceOnline} /> Show removed</label>
+              <label className="checkbox-label" title="Show the duplicate copies you removed, to restore them"><input type="checkbox" checked={registerDraft.removed} onChange={(e) => editDraft({ removed: e.target.checked })} disabled={!serviceOnline} /> Show removed</label><HelpTip id="showRemoved" />
               <button className="subtle-button" onClick={() => setRegisterDraft({ ...NO_FILTER, sort: registerDraft.sort, dir: registerDraft.dir, pageSize: registerDraft.pageSize })} disabled={!isFiltered(registerDraft)}>Clear filters</button>
             </div>
             {registerFilterProblem && <div className="detail-empty register-error">{registerFilterProblem}</div>}
@@ -2013,7 +2129,7 @@ function App() {
               <div className="ledger-save-bar" role="region" aria-label="Unsaved changes">
                 <strong>{unsavedText(pendingCategories.size)}</strong>
                 <span>Not saved yet. Changed rows are highlighted.</span>
-                <label className="checkbox-label"><input type="checkbox" checked={ledgerRemember} disabled={ledgerBusy} onChange={(e) => setLedgerRemember(e.target.checked)} /> Also use for future imports from these merchants</label>
+                <label className="checkbox-label"><input type="checkbox" checked={ledgerRemember} disabled={ledgerBusy} onChange={(e) => setLedgerRemember(e.target.checked)} /> Also use for future imports from these merchants</label><HelpTip id="remember" />
                 <label className="checkbox-label"><input type="checkbox" checked={ledgerApplyAll} disabled={ledgerBusy} onChange={(e) => setLedgerApplyAll(e.target.checked)} /> Apply to all other uncategorized transactions from these merchants</label>
                 <button className="primary-button" onClick={() => void saveLedgerChanges()} disabled={ledgerBusy || !serviceOnline}>Save changes</button>
                 <button className="subtle-button" onClick={() => void leaveUnsaved(() => { setPendingCategories(new Map()); setLedgerMessage("Unsaved changes discarded."); })} disabled={ledgerBusy}>Discard changes</button>
@@ -2066,7 +2182,7 @@ function App() {
                     <th scope="col" className="select-cell"><input type="checkbox" aria-label="Select all on this page" checked={registerPageSelection === "all"}
                       ref={(box) => { if (box) box.indeterminate = registerPageSelection === "some"; }}
                       onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, registerPageIds, e.target.checked))} disabled={ledgerBusy} /></th>
-                    <th scope="col" className="tools-cell">B/P · Review</th>
+                    <th scope="col" className="tools-cell">B/P · Review <HelpTip id="tools" /></th>
                     {REGISTER_COLUMNS.map((column, index) => {
                       const key = SORTABLE_COLUMNS[index];
                       if (!key) return <th key={column} scope="col">{column}</th>;
@@ -2172,7 +2288,7 @@ function App() {
 
           <section className="register-section" id="transfers">
             <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REVIEW</span><h2>Transfers</h2></div>
+              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REVIEW</span><h2>Transfers <HelpTip id="transfers" /></h2></div>
               <button className="subtle-button" onClick={() => void transferLoader.current?.reload()} disabled={!serviceOnline || visibleTransfers.loading}>Refresh <span>↻</span></button>
             </div>
             <p className="accounts-intro">Possible transfers between this scope's own accounts: a withdrawal and a deposit in different accounts with the same currency and exactly the same amount, at most {visibleTransfers.data?.window_days ?? 3} days apart. Descriptions are not used to match. These are suggestions only: nothing is treated as a transfer until you confirm it, and posted transactions are never changed.</p>

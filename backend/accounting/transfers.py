@@ -31,7 +31,8 @@ _CONFIRMED = ("EXISTS (SELECT 1 FROM transfer_links l WHERE l.status = 'confirme
 _CANDIDATES = (
     "SELECT w.id AS out_id, d.id AS in_id, w.withdrawal_hst_minor AS amount_minor, w.original_currency AS currency, "
     "CAST(abs(julianday(d.transaction_date) - julianday(w.transaction_date)) AS INTEGER) AS days_apart "
-    "FROM transactions w JOIN transactions d ON d.scope_id = w.scope_id "
+    # Deposits are looked up by amount (migration 17); left to itself SQLite picks the date index and scans.
+    "FROM transactions w JOIN transactions d INDEXED BY transactions_deposit_amount_idx ON d.scope_id = w.scope_id "
     "AND d.deposit_hst_minor = w.withdrawal_hst_minor AND d.original_currency = w.original_currency "
     "WHERE w.scope_id = ? AND w.withdrawal_hst_minor > 0 AND COALESCE(w.deposit_hst_minor, 0) = 0 "
     "AND w.removed_at IS NULL AND d.removed_at IS NULL "
