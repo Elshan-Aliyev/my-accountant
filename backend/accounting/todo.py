@@ -6,7 +6,7 @@ finds when they follow it:
 - ``uncategorized``: posted transactions without a category (removed copies left out);
 - ``rule_fillable``: uncategorized ones the active vendor rules cover (``ledger_categories.rule_matches``);
 - ``flagged``: flagged for review; ``likely_duplicates`` / ``possible_duplicates``: duplicate groups;
-- ``transfer_candidates``: suggested transfers; ``redundant_rules``: active rules a shorter rule already covers.
+- ``transfer_candidates``: suggested transfers; ``rule_findings``: what the rule check (``rule_quality``) reports.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from accounting.categories import list_rules
 from accounting.duplicates import find_duplicates
 from accounting.ledger_categories import rule_matches
+from accounting.rule_quality import check_rules
 from accounting.transfers import candidate_count
 
 NOT_FOUND = "Scope not found"
@@ -49,6 +49,6 @@ def todo(connection: sqlite3.Connection, scope_id: str) -> dict[str, Any]:
             "flagged": one("SELECT COUNT(*) FROM transactions WHERE scope_id = ? AND flagged = 1 AND removed_at IS NULL"),
             "likely_duplicates": likely, "possible_duplicates": len(groups) - likely,
             "transfer_candidates": candidate_count(connection, scope_id),
-            "redundant_rules": sum(1 for rule in list_rules(connection, scope_id) if rule["is_active"] and rule.get("covered_by")),
+            "rule_findings": len(check_rules(connection, scope_id)),
         },
     }

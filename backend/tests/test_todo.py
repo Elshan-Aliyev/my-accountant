@@ -19,7 +19,7 @@ def test_a_new_scope_only_has_getting_started_steps(api):
     body = todo(client)
     assert body["getting_started"] == {"has_account": False, "has_import": False, "has_posted": False}
     assert body["counts"] == {"rows_to_review": 0, "imports_to_finish": 0, "uncategorized": 0, "rule_fillable": 0, "flagged": 0,
-                              "likely_duplicates": 0, "possible_duplicates": 0, "transfer_candidates": 0, "redundant_rules": 0}
+                              "likely_duplicates": 0, "possible_duplicates": 0, "transfer_candidates": 0, "rule_findings": 0}
 
 
 def test_imported_rows_wait_for_review_until_posted(api):
@@ -57,7 +57,7 @@ def test_redundant_rules_and_transfer_suggestions_are_counted(api):
     for text in ("Synthetic Khorak", "Synthetic Khorak Market"):
         client.post(f"/scopes/{PERSONAL}/vendor-rules", json={"match_text": text, "category_id": groceries["id"]})
     counts = todo(client)["counts"]
-    assert counts["transfer_candidates"] == 1 and counts["redundant_rules"] == 1
+    assert counts["transfer_candidates"] == 1 and counts["rule_findings"] == 1
 
 
 def test_unknown_scope(api):

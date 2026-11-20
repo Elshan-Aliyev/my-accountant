@@ -7,7 +7,7 @@ export type Todo = {
   getting_started: { has_account: boolean; has_import: boolean; has_posted: boolean };
   counts: {
     rows_to_review: number; imports_to_finish: number; uncategorized: number; rule_fillable: number; flagged: number;
-    likely_duplicates: number; possible_duplicates: number; transfer_candidates: number; redundant_rules: number;
+    likely_duplicates: number; possible_duplicates: number; transfer_candidates: number; rule_findings: number;
   };
 };
 /** What the item's button does: go somewhere, show the register filtered, open the duplicate check, or fill by rules. */
@@ -38,8 +38,8 @@ export function todoItems(todo: Todo): TodoItem[] {
       text: plural(c.flagged, "flagged transaction"), hint: "Transactions you flagged with ⚑ for a second look." },
     c.transfer_candidates > 0 && { id: "transfer_candidates", count: c.transfer_candidates, button: "Review transfers", action: { kind: "go", href: "#transfers" },
       text: plural(c.transfer_candidates, "possible transfer"), hint: "Money that left one of your accounts and arrived in another. Confirm them so they are not counted as spending." },
-    c.redundant_rules > 0 && { id: "redundant_rules", count: c.redundant_rules, button: "Tidy rules", action: { kind: "go", href: "#settings/categories" },
-      text: plural(c.redundant_rules, "rule") + " a shorter rule already covers", hint: "They do nothing extra. Stop them all at once in Settings → Categories and rules." },
+    c.rule_findings > 0 && { id: "rule_findings", count: c.rule_findings, button: "Check rules", action: { kind: "go", href: "#settings/categories" },
+      text: plural(c.rule_findings, "rule to tidy", "rules to tidy"), hint: "Rules that do nothing, disagree with your own choices, clash with the merchant list or can be combined. Each shows before and after." },
     c.possible_duplicates > 0 && { id: "possible_duplicates", count: c.possible_duplicates, button: "Check duplicates", action: { kind: "duplicates" },
       text: plural(c.possible_duplicates, "possible duplicate group"), hint: "Same amount, same day, same account, worded differently. Most alike first; mark the rest as not duplicates." },
   ];

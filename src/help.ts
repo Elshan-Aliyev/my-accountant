@@ -13,6 +13,7 @@ export const HELP = {
   colours: { title: "Category colours", text: "The category cell shows who set it: blue = you, orange = a vendor rule, purple = the merchant list. No colour = uncategorized." },
   remember: { title: "Use for future imports", text: "Saves a vendor rule for each merchant you categorized, so its next transactions get the same category automatically. You can edit or stop rules in Settings → Categories and rules." },
   transfers: { title: "Transfers", text: "Money moving between your own accounts is not spending or income. Confirm a suggested pair so reports show it as a transfer; dismiss it if it is not one." },
+  ruleCheck: { title: "Rule check", text: "Definitive checks of your rules: rules that do nothing, rules your own choices keep overriding, rules for a deactivated category, merchant-list entries a rule always overrides, and rules that can be combined into one. Each fix shows before → after; untick what you do not want, then Apply." },
   rules: { title: "Vendor rules", text: "A rule gives every transaction whose description starts with its words the same category. Your own choices always win over rules, and rules win over the built-in merchant list." },
 } satisfies Record<string, HelpEntry>;
 export type HelpId = keyof typeof HELP;

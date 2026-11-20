@@ -14,12 +14,13 @@ import { amountText, createTransferLoader, decisionRequest, gapText, legText, tr
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, formatSignedMinor, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { appliedText, applyConfirmText, checkPath, findingsSummary, tidyPath, type RuleFinding } from "./ruleCheck";
 import { HELP, TIPS_KEY, markSeen, parseSeen, serializeSeen, type HelpId } from "./help";
 import { gettingStartedSteps, todoItems, todoPath, type Todo, type TodoItem } from "./todo";
 import { dismissPath, dismissUntickedText, duplicatesPath, initialTicks, removeConfirmText, removePath, removeProblem, removedResultText, summaryText, tickExtras, untickedGroups, type DuplicateGroup, type DuplicateResult } from "./duplicates";
 import { asPostedText, categorySource, editBody, editDraft as transactionDraft, editPath, useLabel, type EditBody, type EditDraft } from "./transactionEdit";
 import { batchPanelPaths, createLatestGuard, duplicateRowsResultText, excludeDuplicateRowsLabel, excludeDuplicateRowsPath, excludeNonTransactionsLabel, excludeNonTransactionsPath, excludedResultText, historyCountText, historyStatus, rereadConfirmText, rereadPath, rereadResultText } from "./batchPanel";
-import { applyCategoryChange, categoryLabel, coveredRulesText, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
+import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, ruleSummary, validateCategoryName, validateMerchantText, type Category, type VendorRule } from "./categories";
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
@@ -244,6 +245,9 @@ function App() {
   // The duplicate check: groups found for one scope (null = panel closed) and the copies ticked for removal.
   const [duplicates, setDuplicates] = useState<{ scopeId: string; groups: DuplicateGroup[] } | null>(null);
   const [duplicateTicks, setDuplicateTicks] = useState<Set<string>>(new Set());
+  // The rule check (Settings → Categories and rules) and the fixes ticked to apply.
+  const [ruleCheck, setRuleCheck] = useState<{ scopeId: string; findings: RuleFinding[] | null; error: string }>({ scopeId: "", findings: null, error: "" });
+  const [ruleTicks, setRuleTicks] = useState<Set<string>>(new Set());
   // What is waiting in the selected scope (the To do list), and the first-use tips already seen on this computer.
   const [todoView, setTodoView] = useState<{ scopeId: string; data: Todo | null; error: string }>({ scopeId: "", data: null, error: "" });
   const [tipsSeen, setTipsSeen] = useState<Set<string>>(() => {
@@ -682,20 +686,35 @@ function App() {
       entry.custom ? `“${entry.key}” removed from the list.` : `“${entry.key}” is back to its built-in category (${entry.default_category}).`);
   };
 
-  const stopCoveredRules = async (count: number) => {
-    if (!(await ask(`${coveredRulesText(count)}? Each of them gives the same category as a shorter rule, so no row changes category.`))) return;
+  /** Run the rule check; every fix starts ticked. Nothing changes until Apply. */
+  const loadRuleCheck = useCallback(async (scope: string) => {
+    if (!scope || !configRef.current.online) return;
+    try {
+      const result = await request<{ findings: RuleFinding[] }>(configRef.current, checkPath(scope));
+      setRuleCheck({ scopeId: scope, findings: result.findings, error: "" });
+      setRuleTicks(new Set(result.findings.map((finding) => finding.id)));
+    } catch (reason) {
+      setRuleCheck({ scopeId: scope, findings: [], error: reason instanceof Error ? reason.message : "The rules could not be checked." });
+    }
+  }, []);
+
+  const applyRuleFixes = async () => {
+    const ids = (ruleCheck.findings ?? []).filter((finding) => ruleTicks.has(finding.id)).map((finding) => finding.id);
+    if (!ids.length || !(await ask(applyConfirmText(ids.length)))) return;
     const scope = scopeId;
     setCategoryBusy(true);
     setCategoryMessage("", "rules");
     try {
-      const result = await request<{ stopped: number }>(backendConfig, `/scopes/${encodeURIComponent(scope)}/vendor-rules/stop-covered`, { method: "POST" });
-      setCategoryMessage(`${result.stopped} ${result.stopped === 1 ? "rule" : "rules"} stopped; the shorter rules still apply.`, "rules");
+      const result = await request<{ applied: number }>(backendConfig, tidyPath(scope), { method: "POST", body: JSON.stringify({ finding_ids: ids }) });
+      setCategoryMessage(appliedText(result.applied), "rules");
       await rulesLoader.current?.load();
+      void loadMerchantList(scope);
     } catch (reason) {
-      setCategoryMessage(reason instanceof Error ? reason.message : "The rules could not be stopped.", "rules");
+      setCategoryMessage(reason instanceof Error ? reason.message : "The fixes could not be applied.", "rules");
     } finally {
       setCategoryBusy(false);
     }
+    await loadRuleCheck(scope);
   };
 
   const retireRule = async (rule: VendorRule) => {
@@ -1463,6 +1482,10 @@ function App() {
   }, []);
   useEffect(() => { void loadTodo(scopeId); }, [loadTodo, scopeId, serviceOnline, registerView.data, transferView.data, history.items, vendorRules.items, accounts.items]);
 
+  useEffect(() => {
+    if (appView.view === "settings" && appView.tab === "categories") void loadRuleCheck(scopeId);
+  }, [appView, loadRuleCheck, scopeId, serviceOnline, vendorRules.items, merchantList.data, categories.items]);
+
   /** Go to a place in the app, scrolling even when the address already points there. */
   const goTo = (href: string) => {
     if (window.location.hash === href) setAppView(viewFromHash(href));
@@ -1674,6 +1697,32 @@ function App() {
             </div>
             <div className="file-list-title">VENDOR RULES <span>{visibleRules.filter((rule) => rule.is_active).length}</span></div>
             <p className="accounts-intro">A rule gives its category to every description whose merchant name starts with its words, whatever the bank's card code, store number or town. Rules come before the merchant list; your own choice on a row always wins.</p>
+            {ruleCheck.scopeId === scopeId && ruleCheck.findings && (
+              <div className={`rule-check ${ruleCheck.findings.length ? "" : "tidy"}`} role="region" aria-label="Rule check">
+                <div className="rule-check-head">
+                  <strong>{findingsSummary(ruleCheck.findings)}</strong>
+                  <HelpTip id="ruleCheck" />
+                  <button className="subtle-button" onClick={() => void loadRuleCheck(scopeId)} disabled={!serviceOnline || categoryBusy}>Check again</button>
+                </div>
+                {ruleCheck.findings.map((finding) => (
+                  <label className="rule-finding" key={finding.id}>
+                    <input type="checkbox" checked={ruleTicks.has(finding.id)} disabled={categoryBusy}
+                      onChange={(e) => setRuleTicks((current) => { const next = new Set(current); if (e.target.checked) next.add(finding.id); else next.delete(finding.id); return next; })} />
+                    <span className="rule-finding-text"><strong>{finding.title}</strong><small>{finding.detail}</small></span>
+                    <span className="rule-before">{finding.before.map((line) => <span key={line}>{line}</span>)}</span>
+                    <span className="rule-arrow" aria-hidden="true">→</span>
+                    <span className="rule-after">{finding.after.length ? finding.after.map((line) => <span key={line}>{line}</span>) : <em>rule stopped</em>}</span>
+                  </label>
+                ))}
+                {!!ruleCheck.findings.length && (
+                  <div className="duplicates-actions">
+                    <button className="primary-button" onClick={() => void applyRuleFixes()} disabled={!serviceOnline || categoryBusy || !ruleTicks.size}>Apply {ruleTicks.size} ticked</button>
+                    <button className="subtle-button" onClick={() => setRuleTicks(new Set())} disabled={categoryBusy || !ruleTicks.size}>Untick all</button>
+                  </div>
+                )}
+              </div>
+            )}
+            {ruleCheck.scopeId === scopeId && ruleCheck.error && <div className="detail-empty register-error">{ruleCheck.error}</div>}
             <div className="account-form">
               <label>Merchant name<input value={newRule.text} maxLength={200} placeholder="e.g. Tabriz Catering" onChange={(event) => setNewRule({ ...newRule, text: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") void addRule(); }} disabled={!serviceOnline || categoryBusy} /></label>
               <label>Category<select aria-label="Category for the new rule" value={newRule.categoryId} onChange={(event) => setNewRule({ ...newRule, categoryId: event.target.value })} disabled={!serviceOnline || categoryBusy}>
@@ -1681,10 +1730,6 @@ function App() {
                 {activeCategoryOptions}
               </select></label>
               <button className="primary-button" onClick={() => void addRule()} disabled={!serviceOnline || categoryBusy || !selectedScope}>Add rule</button>
-              {(() => {
-                const covered = visibleRules.filter((rule) => rule.is_active && rule.covered_by).length;
-                return covered > 0 && <button className="subtle-button" onClick={() => void stopCoveredRules(covered)} disabled={!serviceOnline || categoryBusy}>{coveredRulesText(covered)}</button>;
-              })()}
             </div>
             {categoryNotice.text && categoryNotice.area === "rules" && <div className="notice account-notice">{categoryNotice.text}</div>}
             <div className="account-list">

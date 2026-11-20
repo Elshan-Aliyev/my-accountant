@@ -331,3 +331,17 @@ a.nav-item { text-decoration: none; }
 .first-use-tip > span:nth-child(2) { flex: 1 1 260px; }
 .tip-badge { padding: 1px 7px; border-radius: 8px; background: #2f6fd6; color: white; font-size: 10px; font-weight: 700; }
 @media (max-width: 720px) { .todo-list li, .start-steps li { grid-template-columns: 44px 1fr; } .todo-list li button, .start-steps li button { grid-column: 2; justify-self: start; } }
+/* Rule check: findings with their fix as before → after. */
+.rule-check { margin: 0 0 12px; padding: 12px; border: 1px solid #ecd28f; border-radius: 8px; background: #fffaf0; font-size: 11px; }
+.rule-check.tidy { border-color: #cfe3d4; background: #eef6f0; }
+.rule-check-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.rule-check-head strong { margin-right: auto; }
+.rule-finding { display: grid; grid-template-columns: 18px minmax(160px, 1.3fr) minmax(140px, 1fr) 14px minmax(140px, 1fr); gap: 10px; align-items: start; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 6px; background: white; cursor: pointer; }
+.rule-finding-text { display: grid; gap: 2px; }
+.rule-finding-text small { color: var(--muted); }
+.rule-before, .rule-after { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.rule-before span { color: #9a3b30; text-decoration: line-through; text-decoration-color: rgba(154, 59, 48, .45); }
+.rule-after span { color: var(--green); font-weight: 600; }
+.rule-after em { color: var(--muted); }
+.rule-arrow { color: var(--muted); }
+@media (max-width: 720px) { .rule-finding { grid-template-columns: 18px 1fr; } .rule-finding > span:not(.rule-finding-text) { grid-column: 2; } .rule-arrow { display: none; } }

@@ -47,6 +47,7 @@ from accounting.tax import (
 )
 from accounting.posting import PostingError, post_batch
 from accounting.duplicates import DuplicateError, dismiss_group, find_duplicates, remove_transactions, restore_transactions
+from accounting.rule_quality import check_rules, tidy_rules
 from accounting.todo import TodoError, todo
 from accounting.transaction_edits import EditError, edit_transaction
 from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
@@ -216,6 +217,11 @@ class TransactionEdit(BaseModel):
 class TransactionIds(BaseModel):
     model_config = ConfigDict(extra="forbid")
     transaction_ids: list[str] = Field(min_length=1, max_length=MAX_MATCHING_IDS)
+
+
+class RulesTidy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    finding_ids: list[str] = Field(min_length=1, max_length=1000)
 
 
 class RuleCreate(BaseModel):
@@ -722,6 +728,26 @@ def _duplicate_call(call, scope_id: str, *args) -> dict:
             return call(connection, scope_id, *args)
     except DuplicateError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/scopes/{scope_id}/rules/check")
+def get_rules_check(scope_id: str) -> dict:
+    """Definitive findings about the scope's vendor rules, each with its fix as before → after. Changes nothing."""
+    try:
+        with _connection() as connection:
+            return {"scope_id": scope_id, "findings": check_rules(connection, scope_id)}
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
+
+
+@app.post("/scopes/{scope_id}/rules/tidy")
+def post_rules_tidy(scope_id: str, request: RulesTidy) -> dict:
+    """Apply the rule-check findings the user accepted, all or none."""
+    try:
+        with _connection() as connection:
+            return tidy_rules(connection, scope_id, request.finding_ids)
+    except CategoryError as exc:
+        raise _category_error(exc) from exc
 
 
 @app.get("/scopes/{scope_id}/todo")

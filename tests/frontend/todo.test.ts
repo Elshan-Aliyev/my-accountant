@@ -6,7 +6,7 @@ import { HELP, markSeen, parseSeen, serializeSeen } from "../../src/help.ts";
 import { gettingStartedSteps, todoItems, todoPath, type Todo } from "../../src/todo.ts";
 
 const NONE: Todo["counts"] = { rows_to_review: 0, imports_to_finish: 0, uncategorized: 0, rule_fillable: 0, flagged: 0,
-  likely_duplicates: 0, possible_duplicates: 0, transfer_candidates: 0, redundant_rules: 0 };
+  likely_duplicates: 0, possible_duplicates: 0, transfer_candidates: 0, rule_findings: 0 };
 const STARTED = { has_account: true, has_import: true, has_posted: true };
 
 function todo(counts: Partial<Todo["counts"]>, started = STARTED): Todo {
@@ -15,9 +15,9 @@ function todo(counts: Partial<Todo["counts"]>, started = STARTED): Todo {
 
 test("only waiting work is listed, most urgent first, each with what to do", () => {
   const items = todoItems(todo({ uncategorized: 574, rows_to_review: 1708, imports_to_finish: 6, likely_duplicates: 5, possible_duplicates: 93,
-    rule_fillable: 0, flagged: 1, transfer_candidates: 2, redundant_rules: 15 }));
+    rule_fillable: 0, flagged: 1, transfer_candidates: 2, rule_findings: 15 }));
   assert.deepEqual(items.map((item) => item.id), ["rows_to_review", "likely_duplicates", "uncategorized", "flagged", "transfer_candidates",
-    "redundant_rules", "possible_duplicates"]);
+    "rule_findings", "possible_duplicates"]);
   assert.equal(items[0].text, "1708 imported rows to review in 6 imports");
   assert.deepEqual(items[0].action, { kind: "go", href: "#imports" });
   assert.equal(items[1].text, "5 likely duplicate groups");
