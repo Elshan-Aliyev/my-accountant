@@ -93,7 +93,7 @@ def test_legacy_unscoped_import_routes_are_removed(api):
 
 
 def test_every_import_route_requires_an_explicit_scope():
-    unscoped = {"/health", "/scopes", "/settings", "/_internal/shutdown"}  # settings are application-wide
+    unscoped = {"/health", "/scopes", "/settings", "/ai/models", "/_internal/shutdown"}  # settings and local AI models are application-wide
     for _, path in api_routes():
         if path not in unscoped:
             assert path.startswith("/scopes/{scope_id}/"), path

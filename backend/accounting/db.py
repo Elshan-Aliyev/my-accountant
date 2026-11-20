@@ -11,7 +11,7 @@ from typing import Callable
 
 from accounting.backup import create_verified_backup
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 CROSS_SCOPE_ERROR = "cross_scope_duplicate"
 CROSS_SCOPE_MESSAGE = "This file requires review before it can be imported in this accounting scope."
 
@@ -984,6 +984,52 @@ def _migration_17(connection: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS[17] = _migration_17
+
+
+def _migration_18(connection: sqlite3.Connection) -> None:
+    """AI rule check: runs (with progress), the suggestions they produced and the user's decisions, and what accepted
+    suggestions taught (``alias`` / ``prefix`` patterns; one accepted 3 times is promoted to a definitive check)."""
+    connection.executescript(
+        """BEGIN IMMEDIATE;
+        CREATE TABLE ai_runs (
+            id TEXT PRIMARY KEY,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            model TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed')),
+            total_steps INTEGER NOT NULL DEFAULT 0,
+            done_steps INTEGER NOT NULL DEFAULT 0,
+            suggestion_count INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            finished_at TEXT
+        );
+        CREATE TABLE ai_suggestions (
+            id TEXT PRIMARY KEY,
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            run_id TEXT NOT NULL REFERENCES ai_runs(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK (kind IN ('ai_new_rule', 'ai_align')),
+            dedupe_key TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'stale')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            decided_at TEXT
+        );
+        CREATE INDEX ai_suggestions_scope_status_idx ON ai_suggestions(scope_id, status);
+        CREATE TABLE ai_learned (
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            kind TEXT NOT NULL CHECK (kind IN ('alias', 'prefix')),
+            signature TEXT NOT NULL,
+            pattern TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            accepted INTEGER NOT NULL DEFAULT 0,
+            promoted_at TEXT,
+            PRIMARY KEY (scope_id, kind, signature)
+        );
+        """
+    )
+
+
+_MIGRATIONS[18] = _migration_18
 # Migrations that rebuild a table must run with foreign-key enforcement off (set outside the transaction).
 _REBUILD_MIGRATIONS = {3, 4}
 

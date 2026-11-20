@@ -14,6 +14,7 @@ import { amountText, createTransferLoader, decisionRequest, gapText, legText, tr
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, formatSignedMinor, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { aiCheckPath, isRunning, learnedText, progressText, type AiModels, type AiState } from "./aiCheck";
 import { appliedText, applyConfirmText, checkPath, findingsSummary, tidyPath, type RuleFinding } from "./ruleCheck";
 import { HELP, TIPS_KEY, markSeen, parseSeen, serializeSeen, type HelpId } from "./help";
 import { gettingStartedSteps, todoItems, todoPath, type Todo, type TodoItem } from "./todo";
@@ -248,6 +249,11 @@ function App() {
   // The rule check (Settings → Categories and rules) and the fixes ticked to apply.
   const [ruleCheck, setRuleCheck] = useState<{ scopeId: string; findings: RuleFinding[] | null; error: string }>({ scopeId: "", findings: null, error: "" });
   const [ruleTicks, setRuleTicks] = useState<Set<string>>(new Set());
+  // The AI check: models in the local Ollama, the chosen one, the scope's latest run and suggestions, and ticks.
+  const [aiModels, setAiModels] = useState<AiModels | null>(null);
+  const [aiModel, setAiModel] = useState("");
+  const [aiState, setAiState] = useState<AiState | null>(null);
+  const [aiTicks, setAiTicks] = useState<Set<string>>(new Set());
   // What is waiting in the selected scope (the To do list), and the first-use tips already seen on this computer.
   const [todoView, setTodoView] = useState<{ scopeId: string; data: Todo | null; error: string }>({ scopeId: "", data: null, error: "" });
   const [tipsSeen, setTipsSeen] = useState<Set<string>>(() => {
@@ -697,6 +703,62 @@ function App() {
       setRuleCheck({ scopeId: scope, findings: [], error: reason instanceof Error ? reason.message : "The rules could not be checked." });
     }
   }, []);
+
+  const loadAi = useCallback(async (scope: string) => {
+    if (!scope || !configRef.current.online) return;
+    try {
+      const next = await request<AiState>(configRef.current, aiCheckPath(scope));
+      setAiState((current) => {
+        const known = new Set(current?.suggestions.map((item) => item.id));
+        // New suggestions start ticked; the user's ticks on ones already shown are kept.
+        setAiTicks((ticks) => new Set(next.suggestions.filter((item) => !known.has(item.id) || ticks.has(item.id)).map((item) => item.id)));
+        return next;
+      });
+    } catch {
+      setAiState(null);
+    }
+  }, []);
+
+  const loadAiModels = useCallback(async () => {
+    if (!configRef.current.online) return;
+    try {
+      const models = await request<AiModels>(configRef.current, "/ai/models");
+      setAiModels(models);
+      setAiModel((current) => (current && models.models.includes(current) ? current : models.default ?? ""));
+    } catch {
+      setAiModels({ available: false, models: [], default: null });
+    }
+  }, []);
+
+  const runAiCheck = async () => {
+    setCategoryBusy(true);
+    setCategoryMessage("", "rules");
+    try {
+      await request(backendConfig, aiCheckPath(scopeId, "/run"), { method: "POST", body: JSON.stringify({ model: aiModel }) });
+      await loadAi(scopeId);
+    } catch (reason) {
+      setCategoryMessage(reason instanceof Error ? reason.message : "The AI check could not start.", "rules");
+    } finally {
+      setCategoryBusy(false);
+    }
+  };
+
+  const decideAi = async (ids: string[], accept: boolean) => {
+    if (!ids.length) return;
+    if (accept && !(await ask(`Apply ${ids.length} AI suggestion${ids.length === 1 ? "" : "s"} to your rules?`))) return;
+    setCategoryBusy(true);
+    setCategoryMessage("", "rules");
+    try {
+      await request(backendConfig, aiCheckPath(scopeId, accept ? "/apply" : "/reject"), { method: "POST", body: JSON.stringify({ suggestion_ids: ids }) });
+      setCategoryMessage(accept ? `${ids.length} AI suggestion${ids.length === 1 ? "" : "s"} applied.` : `${ids.length} suggestion${ids.length === 1 ? "" : "s"} rejected; ${ids.length === 1 ? "it" : "they"} will not be suggested again.`, "rules");
+      if (accept) await rulesLoader.current?.load();
+    } catch (reason) {
+      setCategoryMessage(reason instanceof Error ? reason.message : "The suggestions could not be saved.", "rules");
+    } finally {
+      setCategoryBusy(false);
+    }
+    await loadAi(scopeId);
+  };
 
   const applyRuleFixes = async () => {
     const ids = (ruleCheck.findings ?? []).filter((finding) => ruleTicks.has(finding.id)).map((finding) => finding.id);
@@ -1483,6 +1545,20 @@ function App() {
   useEffect(() => { void loadTodo(scopeId); }, [loadTodo, scopeId, serviceOnline, registerView.data, transferView.data, history.items, vendorRules.items, accounts.items]);
 
   useEffect(() => {
+    if (appView.view === "settings" && appView.tab === "categories") {
+      void loadAi(scopeId);
+      void loadAiModels();
+    }
+  }, [appView, loadAi, loadAiModels, scopeId, serviceOnline]);
+  // While a check runs, ask for its progress every few seconds.
+  const aiRunning = isRunning(aiState?.scope_id === scopeId ? aiState.run : null);
+  useEffect(() => {
+    if (!aiRunning) return;
+    const timer = window.setInterval(() => void loadAi(scopeId), 3000);
+    return () => window.clearInterval(timer);
+  }, [aiRunning, loadAi, scopeId]);
+
+  useEffect(() => {
     if (appView.view === "settings" && appView.tab === "categories") void loadRuleCheck(scopeId);
   }, [appView, loadRuleCheck, scopeId, serviceOnline, vendorRules.items, merchantList.data, categories.items]);
 
@@ -1723,6 +1799,50 @@ function App() {
               </div>
             )}
             {ruleCheck.scopeId === scopeId && ruleCheck.error && <div className="detail-empty register-error">{ruleCheck.error}</div>}
+            <div className="ai-check" role="region" aria-label="AI check">
+              <div className="rule-check-head">
+                <strong>AI check · local</strong>
+                <HelpTip id="aiCheck" />
+                {aiModels?.available && (
+                  <select aria-label="Local AI model" value={aiModel} onChange={(e) => setAiModel(e.target.value)} disabled={categoryBusy || aiRunning}>
+                    {aiModels.models.map((name) => <option key={name} value={name}>{name}{name === aiModels.default ? " (recommended)" : ""}</option>)}
+                  </select>
+                )}
+                <button className="primary-button" onClick={() => void runAiCheck()} disabled={!serviceOnline || categoryBusy || aiRunning || !aiModels?.available || !aiModel}>
+                  {aiRunning ? <><span className="spinner" /> Checking…</> : "Run AI check"}</button>
+              </div>
+              {aiModels && !aiModels.available && <div className="detail-empty">The local AI (Ollama) is not running on this computer. Start Ollama, then <button className="link-button" onClick={() => void loadAiModels()}>check again</button>.</div>}
+              {aiState?.scope_id === scopeId && aiState.run && (
+                <div className={`ai-progress ${aiState.run.status}`}>
+                  <span>{progressText(aiState.run)}</span>
+                  {aiRunning && !!aiState.run.total_steps && <progress max={aiState.run.total_steps} value={aiState.run.done_steps} />}
+                </div>
+              )}
+              {aiState?.scope_id === scopeId && aiState.suggestions.map((item) => (
+                <div className="rule-finding" key={item.id}>
+                  <input type="checkbox" aria-label={`Accept: ${item.after.join(", ")}`} checked={aiTicks.has(item.id)} disabled={categoryBusy}
+                    onChange={(e) => setAiTicks((current) => { const next = new Set(current); if (e.target.checked) next.add(item.id); else next.delete(item.id); return next; })} />
+                  <span className="rule-finding-text"><strong>{item.title}</strong><small>{item.detail}</small>
+                    <button className="link-button" onClick={() => void decideAi([item.id], false)} disabled={categoryBusy}>Not this</button></span>
+                  <span className="rule-before">{item.before.map((line) => <span key={line}>{line}</span>)}</span>
+                  <span className="rule-arrow" aria-hidden="true">→</span>
+                  <span className="rule-after">{item.after.map((line) => <span key={line}>{line}</span>)}</span>
+                </div>
+              ))}
+              {aiState?.scope_id === scopeId && !!aiState.suggestions.length && (
+                <div className="duplicates-actions">
+                  <button className="primary-button" onClick={() => void decideAi([...aiTicks], true)} disabled={categoryBusy || !aiTicks.size}>Apply {aiTicks.size} ticked</button>
+                  <button className="subtle-button" onClick={() => void decideAi(aiState.suggestions.filter((item) => !aiTicks.has(item.id)).map((item) => item.id), false)}
+                    disabled={categoryBusy || aiTicks.size === aiState.suggestions.length}>Reject the unticked</button>
+                </div>
+              )}
+              {aiState?.scope_id === scopeId && !!aiState.learned.length && (
+                <div className="ai-learned">
+                  <span className="eyebrow">LEARNED FROM YOUR APPROVALS</span>
+                  <ul>{aiState.learned.map((item) => <li key={`${item.kind}:${item.pattern}`} className={item.promoted ? "promoted" : ""}>{item.promoted ? "✓ " : ""}{learnedText(item)}</li>)}</ul>
+                </div>
+              )}
+            </div>
             <div className="account-form">
               <label>Merchant name<input value={newRule.text} maxLength={200} placeholder="e.g. Tabriz Catering" onChange={(event) => setNewRule({ ...newRule, text: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") void addRule(); }} disabled={!serviceOnline || categoryBusy} /></label>
               <label>Category<select aria-label="Category for the new rule" value={newRule.categoryId} onChange={(event) => setNewRule({ ...newRule, categoryId: event.target.value })} disabled={!serviceOnline || categoryBusy}>

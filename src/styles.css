@@ -345,3 +345,15 @@ a.nav-item { text-decoration: none; }
 .rule-after em { color: var(--muted); }
 .rule-arrow { color: var(--muted); }
 @media (max-width: 720px) { .rule-finding { grid-template-columns: 18px 1fr; } .rule-finding > span:not(.rule-finding-text) { grid-column: 2; } .rule-arrow { display: none; } }
+/* AI check (local model): progress, suggestions (same layout as the rule check) and learned patterns. */
+.ai-check { margin: 0 0 12px; padding: 12px; border: 1px solid #d5cdf0; border-radius: 8px; background: #f7f4fd; font-size: 11px; }
+.ai-check select { padding: 5px 8px; border: 1px solid #cfd9d1; border-radius: 6px; font: inherit; font-size: 11px; background: white; }
+.ai-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 8px; color: #4b3f78; }
+.ai-progress.failed { color: #b03a2e; }
+.ai-progress progress { flex: 1 1 160px; height: 8px; accent-color: #6b4fc7; }
+.ai-learned { margin-top: 10px; }
+.ai-learned ul { margin: 4px 0 0; padding-left: 16px; color: var(--muted); }
+.ai-learned li.promoted { color: var(--green); font-weight: 600; }
+.link-button { all: unset; cursor: pointer; color: var(--green); text-decoration: underline; font-size: inherit; justify-self: start; }
+.link-button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.link-button:disabled { cursor: default; opacity: .5; }

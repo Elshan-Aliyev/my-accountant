@@ -47,6 +47,7 @@ from accounting.tax import (
 )
 from accounting.posting import PostingError, post_batch
 from accounting.duplicates import DuplicateError, dismiss_group, find_duplicates, remove_transactions, restore_transactions
+from accounting import ai_check
 from accounting.rule_quality import check_rules, tidy_rules
 from accounting.todo import TodoError, todo
 from accounting.transaction_edits import EditError, edit_transaction
@@ -222,6 +223,16 @@ class TransactionIds(BaseModel):
 class RulesTidy(BaseModel):
     model_config = ConfigDict(extra="forbid")
     finding_ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+class AiRun(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str = Field(min_length=1, max_length=200)
+
+
+class AiSuggestionIds(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    suggestion_ids: list[str] = Field(min_length=1, max_length=1000)
 
 
 class RuleCreate(BaseModel):
@@ -748,6 +759,44 @@ def post_rules_tidy(scope_id: str, request: RulesTidy) -> dict:
             return tidy_rules(connection, scope_id, request.finding_ids)
     except CategoryError as exc:
         raise _category_error(exc) from exc
+
+
+def _ai_call(call, *args) -> dict:
+    try:
+        with _connection() as connection:
+            return call(connection, *args)
+    except ai_check.AiError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/ai/models")
+def get_ai_models() -> dict:
+    """Models installed in the local Ollama on this computer, and the one to use by default."""
+    return _ai_call(ai_check.models_state)
+
+
+@app.get("/scopes/{scope_id}/ai-check")
+def get_ai_check(scope_id: str) -> dict:
+    """The latest AI check run (with progress), its pending suggestions, and the patterns learned from accepted ones."""
+    return _ai_call(ai_check.state, scope_id)
+
+
+@app.post("/scopes/{scope_id}/ai-check/run", status_code=202)
+def post_ai_check_run(scope_id: str, request: AiRun) -> dict:
+    """Start an AI check in the background with a local model. Poll GET .../ai-check for progress."""
+    return _ai_call(lambda connection: ai_check.start_run(connection, str(database_path()), scope_id, request.model))
+
+
+@app.post("/scopes/{scope_id}/ai-check/apply")
+def post_ai_check_apply(scope_id: str, request: AiSuggestionIds) -> dict:
+    """Apply accepted AI suggestions, all or none; what they teach is counted toward definitive checks."""
+    return _ai_call(ai_check.apply_suggestions, scope_id, request.suggestion_ids)
+
+
+@app.post("/scopes/{scope_id}/ai-check/reject")
+def post_ai_check_reject(scope_id: str, request: AiSuggestionIds) -> dict:
+    """Reject AI suggestions so they are not suggested again."""
+    return _ai_call(ai_check.reject_suggestions, scope_id, request.suggestion_ids)
 
 
 @app.get("/scopes/{scope_id}/todo")

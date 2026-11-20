@@ -1,0 +1,193 @@
+"""AI rule check with a local model (a fake stands in for Ollama): suggestions are validated by code before the user
+sees them, applied only when accepted, and an AI finding accepted 3 times becomes a definitive check (synthetic data)."""
+
+import json
+
+import pytest
+
+import accounting.ai_check as ai
+from test_categorization import category
+from test_ledger_categories import audit
+from test_register import seed
+from test_rule_merchant_editing import add_rule
+from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """A fake local model: answers come from ``answers`` (by prompt kind); prompts are recorded."""
+    state = {"answers": {"new_rules": {"new_rules": []}, "same_business": {"same_business": []}}, "prompts": [], "models": ["llama3.1:latest"]}
+
+    def ask(name, prompt):
+        state["prompts"].append(prompt)
+        kind = "new_rules" if '"new_rules"' in prompt else "same_business"
+        return state["answers"][kind]
+
+    def models():
+        if state["models"] is None:
+            raise ai.AiError(ai.UNAVAILABLE, 503)
+        return state["models"]
+
+    monkeypatch.setattr(ai, "ask_model", ask)
+    monkeypatch.setattr(ai, "list_models", models)
+    monkeypatch.setattr(ai, "_spawn", lambda work: work())  # run the check inline
+    return state
+
+
+def run(client, scope=PERSONAL, model_name="llama3.1:latest"):
+    response = client.post(f"/scopes/{scope}/ai-check/run", json={"model": model_name})
+    assert response.status_code == 202, response.text
+    return client.get(f"/scopes/{scope}/ai-check").json()
+
+
+def apply(client, ids, scope=PERSONAL):
+    return client.post(f"/scopes/{scope}/ai-check/apply", json={"suggestion_ids": ids})
+
+
+def reject(client, ids, scope=PERSONAL):
+    return client.post(f"/scopes/{scope}/ai-check/reject", json={"suggestion_ids": ids})
+
+
+def rules(client, scope=PERSONAL):
+    return {r["match_text"]: r["category_name"] for r in client.get(f"/scopes/{scope}/vendor-rules").json() if r["is_active"]}
+
+
+def setup(client, db_path):
+    shopping, groceries = (category(client, PERSONAL, name).json()["id"] for name in ("Shopping", "Groceries"))
+    add_rule(client, PERSONAL, "Synthetic Amazon", shopping)
+    seed(db_path, PERSONAL, [("2026-03-01", "SYNTHETIC AMZN MKTP #77", 1000, None), ("2026-03-02", "SYNTHETIC OLIVE BRANCH", 500, None),
+                             ("2026-03-03", "SYNTHETIC OLIVE BRANCH", 700, None)])
+    return shopping, groceries
+
+
+def test_the_model_is_only_ever_reached_on_this_computer():
+    assert ai.OLLAMA_URL.startswith("http://127.0.0.1:")
+
+
+def test_models_are_listed_with_a_sensible_default(api, model):
+    client, _, _ = api
+    model["models"] = ["llama3.2:3b", "llama3.1:latest", "codellama:7b"]
+    assert client.get("/ai/models").json() == {"available": True, "models": ["llama3.2:3b", "llama3.1:latest", "codellama:7b"],
+                                               "default": "llama3.1:latest"}
+    model["models"] = None
+    assert client.get("/ai/models").json() == {"available": False, "models": [], "default": None}
+
+
+def test_suggestions_are_checked_before_they_are_shown(api, model):
+    client, db_path, _ = api
+    setup(client, db_path)
+    model["answers"]["new_rules"] = {"new_rules": [
+        {"merchant": "synthetic amzn mktp", "category": "shopping", "like": "synthetic amazon"},  # good (category case ignored)
+        {"merchant": "synthetic olive branch", "category": "Groceries", "like": ""},             # good
+        {"merchant": "synthetic olive branch", "category": "Groceries", "like": ""},             # a repeat
+        {"merchant": "synthetic invented", "category": "Groceries"},                             # not an uncategorized merchant
+        {"merchant": "synthetic amazon", "category": "Shopping"},                                # already has a rule
+        {"merchant": "synthetic amzn mktp", "category": "Travel"},                               # not a category
+        "not an object",
+    ]}
+    body = run(client)
+    assert body["run"]["status"] == "done" and body["run"]["done_steps"] == body["run"]["total_steps"]
+    found = {(s["kind"], tuple(s["after"])) for s in body["suggestions"]}
+    assert found == {("ai_new_rule", ("synthetic amzn mktp → Shopping",)), ("ai_new_rule", ("synthetic olive branch → Groceries",))}
+    amzn = next(s for s in body["suggestions"] if "amzn" in s["after"][0])
+    assert "synthetic amazon" in amzn["detail"] and amzn["before"] == ["synthetic amzn mktp → no rule (1 uncategorized)"]
+    prompt = "\n".join(model["prompts"])
+    assert "synthetic amzn mktp" in prompt and "Shopping" in prompt and "1000" not in prompt  # names only, never amounts
+
+
+def test_accepting_creates_the_rule_and_rejecting_keeps_it_from_coming_back(api, model):
+    client, db_path, _ = api
+    setup(client, db_path)
+    model["answers"]["new_rules"] = {"new_rules": [{"merchant": "synthetic amzn mktp", "category": "Shopping", "like": "synthetic amazon"},
+                                                   {"merchant": "synthetic olive branch", "category": "Shopping"}]}
+    body = run(client)
+    amzn, olive = sorted(body["suggestions"], key=lambda s: s["after"][0])
+    assert apply(client, [amzn["id"]]).json() == {"applied": 1}
+    assert reject(client, [olive["id"]]).json() == {"rejected": 1}
+    assert rules(client)["synthetic amzn mktp"] == "Shopping" and "synthetic olive branch" not in rules(client)
+    again = run(client)
+    assert again["suggestions"] == []  # amzn now has a rule; olive → Shopping was rejected
+    assert apply(client, [amzn["id"]]).status_code == 409
+    assert audit(db_path, "ai_suggestions_applied") and audit(db_path, "ai_suggestions_rejected")
+
+
+def test_rules_naming_one_business_with_different_categories_are_aligned(api, model):
+    client, _, _ = api
+    shopping, groceries = (category(client, PERSONAL, name).json()["id"] for name in ("Shopping", "Groceries"))
+    add_rule(client, PERSONAL, "Synthetic Restore", shopping)
+    add_rule(client, PERSONAL, "Synthetic Habitat Restore", groceries)
+    model["answers"]["same_business"] = {"same_business": [
+        {"rules": ["synthetic restore", "synthetic habitat restore"], "category": "Shopping"},
+        {"rules": ["synthetic restore", "household"], "category": "Shopping"},  # not a rule
+    ]}
+    [suggestion] = run(client)["suggestions"]
+    assert suggestion["kind"] == "ai_align"
+    assert suggestion["before"] == ["synthetic habitat restore → Groceries", "synthetic restore → Shopping"]
+    assert suggestion["after"] == ["synthetic habitat restore → Shopping", "synthetic restore → Shopping"]
+    apply(client, [suggestion["id"]])
+    assert rules(client) == {"synthetic restore": "Shopping", "synthetic habitat restore": "Shopping"}
+
+
+def test_an_ai_finding_accepted_three_times_becomes_a_definitive_check(api, model):
+    client, db_path, _ = api
+    [shopping] = (category(client, PERSONAL, name).json()["id"] for name in ("Shopping",))
+    add_rule(client, PERSONAL, "Synthetic Amazon Prime", shopping)
+    add_rule(client, PERSONAL, "Synthetic Amazon Music", shopping)
+    add_rule(client, PERSONAL, "Synthetic Amazon Fresh", shopping)
+    for n, (merchant, like) in enumerate((("synthetic amzn prime", "synthetic amazon prime"), ("synthetic amzn music", "synthetic amazon music"),
+                                          ("synthetic amzn fresh", "synthetic amazon fresh"))):
+        seed(db_path, PERSONAL, [(f"2026-04-0{n + 1}", merchant.upper(), 100 + n, None)])
+        model["answers"]["new_rules"] = {"new_rules": [{"merchant": merchant, "category": "Shopping", "like": like}]}
+        [suggestion] = run(client)["suggestions"]
+        apply(client, [suggestion["id"]])
+    learned = client.get(f"/scopes/{PERSONAL}/ai-check").json()["learned"]
+    assert learned == [{"kind": "alias", "pattern": "amzn ≈ amazon", "accepted": 3, "promoted": True}]
+    # A new spelling is now found by the definitive rule check, without the AI.
+    add_rule(client, PERSONAL, "Synthetic Amazon Books", shopping)
+    seed(db_path, PERSONAL, [("2026-04-09", "SYNTHETIC AMZN BOOKS #4", 900, None)])
+    seed(db_path, PERSONAL, [("2026-04-10", "SYNTHETIC AMZN KINDLE", 900, None)])  # no amazon kindle rule: nothing to borrow
+    findings = client.get(f"/scopes/{PERSONAL}/rules/check").json()["findings"]
+    learned_findings = [f for f in findings if f["kind"] == "learned"]
+    assert [f["after"] for f in learned_findings] == [["synthetic amzn books → Shopping"]]
+    assert "amzn ≈ amazon" in learned_findings[0]["detail"]
+    client.post(f"/scopes/{PERSONAL}/rules/tidy", json={"finding_ids": [learned_findings[0]["id"]]})
+    assert rules(client)["synthetic amzn books"] == "Shopping"
+
+
+def test_two_accepts_are_not_enough(api, model):
+    client, db_path, _ = api
+    [shopping] = (category(client, PERSONAL, name).json()["id"] for name in ("Shopping",))
+    for n, word in enumerate(("prime", "music")):
+        add_rule(client, PERSONAL, f"Synthetic Amazon {word}", shopping)
+        seed(db_path, PERSONAL, [(f"2026-04-0{n + 1}", f"SYNTHETIC AMZN {word.upper()}", 100 + n, None)])
+        model["answers"]["new_rules"] = {"new_rules": [{"merchant": f"synthetic amzn {word}", "category": "Shopping", "like": f"synthetic amazon {word}"}]}
+        apply(client, [run(client)["suggestions"][0]["id"]])
+    assert client.get(f"/scopes/{PERSONAL}/ai-check").json()["learned"] == [
+        {"kind": "alias", "pattern": "amzn ≈ amazon", "accepted": 2, "promoted": False}]
+
+
+def test_a_run_without_ollama_fails_with_a_clear_message(api, model):
+    client, db_path, _ = api
+    setup(client, db_path)
+
+    def unavailable(name, prompt):
+        raise ai.AiError(ai.UNAVAILABLE, 503)
+
+    model_ask = ai.ask_model
+    ai.ask_model = unavailable
+    try:
+        body = run(client)
+    finally:
+        ai.ask_model = model_ask
+    assert body["run"]["status"] == "failed" and "Ollama" in body["run"]["error"]
+
+
+def test_suggestions_and_runs_belong_to_their_scope(api, model):
+    client, db_path, _ = api
+    setup(client, db_path)
+    model["answers"]["new_rules"] = {"new_rules": [{"merchant": "synthetic olive branch", "category": "Groceries"}]}
+    [suggestion] = run(client)["suggestions"]
+    assert client.get(f"/scopes/{BUSINESS}/ai-check").json()["suggestions"] == []
+    assert apply(client, [suggestion["id"]], scope=BUSINESS).status_code == 409
+    assert client.get("/scopes/nope/ai-check").status_code == 404
+    assert client.post(f"/scopes/{PERSONAL}/ai-check/run", json={"model": "not-installed"}).status_code == 422

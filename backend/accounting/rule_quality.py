@@ -14,6 +14,8 @@ Findings, each about active rules only:
   common word), no rule exists on those words, every rule under them has that category, and a rule on them would
   not change a category the user chose. Fix: one rule on the leading words replaces them. Rules with another
   finding are left out, so fixes never overlap.
+- ``learned``: an uncategorized merchant a pattern learned from accepted AI suggestions recognises (an alias like
+  "amzn ≈ amazon" or leading words with their category, accepted 3 times; see ``ai_check``). Fix: a new rule.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from typing import Any
 from accounting.categories import (
     CategoryError, _audit, _stop_rule, _write, active_rules, covering_rule, is_prefix_only, match_key, merchant_key, rule_for, save_rule,
 )
+from accounting.ai_check import learned_findings
 from accounting.merchant_list import _entry_audit
 
 SCOPE_NOT_FOUND = "Scope not found"
@@ -112,6 +115,7 @@ def check_rules(connection: sqlite3.Connection, scope_id: str) -> list[dict[str,
                                      [_line(rule["match_key"], rule["name"])], {"remove_entry": entry["merchant_key"]}))
 
     findings += _combine(rows, applying, chosen, flagged)
+    findings += learned_findings(connection, scope_id, applying)
     return findings
 
 
