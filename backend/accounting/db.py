@@ -1025,6 +1025,13 @@ def _migration_18(connection: sqlite3.Connection) -> None:
             promoted_at TEXT,
             PRIMARY KEY (scope_id, kind, signature)
         );
+        -- Merchants already asked about, so each run moves on to others (cleared once every merchant was asked).
+        CREATE TABLE ai_asked (
+            scope_id TEXT NOT NULL REFERENCES accounting_scopes(id) ON DELETE RESTRICT,
+            merchant_key TEXT NOT NULL,
+            asked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            PRIMARY KEY (scope_id, merchant_key)
+        );
         """
     )
 

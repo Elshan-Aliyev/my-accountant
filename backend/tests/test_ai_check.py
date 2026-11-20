@@ -191,3 +191,52 @@ def test_suggestions_and_runs_belong_to_their_scope(api, model):
     assert apply(client, [suggestion["id"]], scope=BUSINESS).status_code == 409
     assert client.get("/scopes/nope/ai-check").status_code == 404
     assert client.post(f"/scopes/{PERSONAL}/ai-check/run", json={"model": "not-installed"}).status_code == 422
+
+
+def test_prompts_stay_small_and_runs_work_through_merchants_in_turns(api, model):
+    """A laptop CPU reads long prompts slowly: each request carries few rules, and a run asks about few merchants."""
+    from accounting.db import connect
+
+    client, db_path, _ = api
+    [shopping] = (category(client, PERSONAL, name).json()["id"] for name in ("Shopping",))
+    connection = connect(db_path)
+    connection.executemany("INSERT INTO vendor_rules(id, scope_id, match_key, category_id) VALUES (?,?,?,?)",
+                           [(f"r{n}", PERSONAL, f"synthetic rulename{n}", shopping) for n in range(200)])
+    connection.commit()
+    connection.close()
+    seed(db_path, PERSONAL, [("2026-03-01", f"OTHERSHOP{n:03d} PLACE", 100, None) for n in range(90)])
+    run(client)
+    first = "\n".join(model["prompts"])
+    assert all(p.count(" -> Shopping") <= ai.RULES_IN_PROMPT for p in model["prompts"])
+    asked_first = {n for n in range(90) if f"othershop{n:03d}" in first}
+    assert len(asked_first) == ai.MAX_MERCHANTS
+    model["prompts"].clear()
+    run(client)
+    asked_second = {n for n in range(90) if f"othershop{n:03d}" in "\n".join(model["prompts"])}
+    assert asked_second == set(range(90)) - asked_first  # the rest, not the same ones again
+
+
+def test_only_rules_that_could_name_one_business_are_compared(api, model):
+    client, _, _ = api
+    shopping, groceries = (category(client, PERSONAL, name).json()["id"] for name in ("Shopping", "Groceries"))
+    add_rule(client, PERSONAL, "Synthetic Restore", shopping)
+    add_rule(client, PERSONAL, "Habitat Restore", groceries)  # shares "restore", other category: compared
+    add_rule(client, PERSONAL, "Olive Branch", groceries)     # shares nothing: not sent
+    add_rule(client, PERSONAL, "Restore Outlet", shopping)    # shares "restore"
+    run(client)
+    [prompt] = [p for p in model["prompts"] if '"same_business"' in p]
+    assert "habitat restore" in prompt and "synthetic restore" in prompt and "olive branch" not in prompt
+
+
+def test_a_run_cut_off_by_closing_the_app_is_marked_stopped_at_start(api, model):
+    from accounting.db import connect
+
+    client, db_path, _ = api
+    connection = connect(db_path)
+    connection.execute("INSERT INTO ai_runs(id, scope_id, model, status) VALUES ('cut', ?, 'llama3.1:latest', 'running')", (PERSONAL,))
+    connection.commit()
+    assert ai.stop_interrupted_runs(connection) == 1
+    connection.close()
+    body = client.get(f"/scopes/{PERSONAL}/ai-check").json()
+    assert body["run"]["status"] == "failed" and "closed" in body["run"]["error"]
+    run(client)  # a new run can start

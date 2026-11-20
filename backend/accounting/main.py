@@ -123,6 +123,7 @@ async def lifespan(_: FastAPI):
     try:
         migrate(connection, backup_dir=backup_directory(db_path))
         recover_interrupted_batches(connection)
+        ai_check.stop_interrupted_runs(connection)
     finally:
         connection.close()
     try:

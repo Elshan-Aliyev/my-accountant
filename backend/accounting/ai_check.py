@@ -4,7 +4,9 @@ Privacy: the model is only ever reached at ``OLLAMA_URL`` (this computer). It is
 names with their categories and the merchant names of uncategorized posted transactions; never amounts, dates,
 accounts or full descriptions.
 
-A run (in the background, with progress) asks the model, in small batches, for:
+A run (in the background, with progress) asks the model, in small batches, for the following. A laptop processor
+reads long prompts slowly, so each request is kept small: at most ``RULES_IN_PROMPT`` rules that look related, and a
+run asks about at most ``MAX_MERCHANTS`` merchants (the most frequent not asked before; the next run takes the next):
 - ``ai_new_rule``: an uncategorized merchant's category, optionally because it is the same business as an existing
   rule written differently (``like``);
 - ``ai_align``: rules that name one business but have different categories, and the one category they should share.
@@ -40,7 +42,7 @@ CHANGED = "These suggestions are no longer current. Run the AI check again."
 SCOPE_NOT_FOUND = "Scope not found"
 PROMOTE_AFTER = 3
 PREFERRED_MODELS = ("llama3.1:latest", "llama3.1:8b", "llama3.2:3b")
-MERCHANT_BATCH, RULE_BATCH, MAX_MERCHANTS, RULES_IN_PROMPT = 40, 80, 200, 150
+MERCHANT_BATCH, RULE_BATCH, MAX_MERCHANTS, RULES_IN_PROMPT = 15, 30, 60, 30
 _SHORT_WORDS = 4
 _COMMON = {"the", "and", "for", "from", "with", "payment", "purchase", "transfer", "deposit", "withdrawal", "interac", "online", "bill", "pos"}
 
@@ -71,7 +73,7 @@ def list_models() -> list[str]:
 def ask_model(model: str, prompt: str) -> Any:
     """The model's answer to ``prompt`` as parsed JSON (an empty object when it is not valid JSON)."""
     answer = _post("/api/generate", {"model": model, "prompt": prompt, "stream": False, "format": "json",
-                                     "options": {"temperature": 0, "num_ctx": 8192}}, 900)
+                                     "options": {"temperature": 0, "num_ctx": 4096}}, 900)
     try:
         return json.loads(answer.get("response") or "{}")
     except ValueError:
@@ -121,13 +123,32 @@ def _context(connection: sqlite3.Connection, scope_id: str) -> dict[str, Any]:
     return {"rules": applying, "categories": categories, "uncategorized": _uncategorized(connection, scope_id, applying), "rejected": rejected}
 
 
-def _new_rules_prompt(merchants: list[str], context: dict[str, Any]) -> str:
+def _words(key: str) -> set[str]:
+    return {word for word in key.split(" ") if sum(ch.isalpha() for ch in word) >= _SHORT_WORDS and word not in _COMMON}
+
+
+def _related_rules(merchants: list[str], context: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Rules that may be the same business as one of ``merchants``: same first word, same first letters, or a shared word."""
     firsts = {m.split(" ")[0] for m in merchants}
-    rules = sorted(context["rules"].items(), key=lambda item: (item[0].split(" ")[0] not in firsts, item[0]))[:RULES_IN_PROMPT]
+    starts = {first[:3] for first in firsts if len(first) >= 3}
+    words = set().union(*(_words(m) for m in merchants))
+    scored = []
+    for key, rule in context["rules"].items():
+        first = key.split(" ")[0]
+        score = 3 * (first in firsts) + 2 * bool(_words(key) & words) + (first[:3] in starts)
+        if score:
+            scored.append((-score, key, rule))
+    return [(key, rule) for _, key, rule in sorted(scored)[:RULES_IN_PROMPT]]
+
+
+def _new_rules_prompt(merchants: list[str], context: dict[str, Any]) -> str:
+    rules = _related_rules(merchants, context)
+    known = ("Existing rules (merchant -> category):\n" + "\n".join(f"{key} -> {rule['category_name']}" for key, rule in rules) + "\n"
+             if rules else "")
     return (
         "You help categorize bank transactions. Use only these categories: "
         + ", ".join(name for _, name in context["categories"].values()) + ".\n"
-        "Existing rules (merchant -> category):\n" + "\n".join(f"{key} -> {rule['category_name']}" for key, rule in rules) + "\n"
+        + known +
         "Uncategorized merchants:\n" + "\n".join(merchants) + "\n"
         "For each uncategorized merchant you are confident about, give its category. If it is the same business as an "
         "existing rule's merchant written differently, put that rule's merchant in \"like\", else leave \"like\" empty. "
@@ -241,21 +262,42 @@ def start_run(connection: sqlite3.Connection, database: str, scope_id: str, mode
     return {"run_id": run_id}
 
 
+def _next_merchants(connection: sqlite3.Connection, scope_id: str, uncategorized: Counter) -> list[str]:
+    """The most frequent uncategorized merchants not asked about before; once all were asked, start over."""
+    asked = {row[0] for row in connection.execute("SELECT merchant_key FROM ai_asked WHERE scope_id = ?", (scope_id,))}
+    fresh = [key for key, _ in uncategorized.most_common() if key not in asked]
+    if not fresh and asked:
+        connection.execute("DELETE FROM ai_asked WHERE scope_id = ?", (scope_id,))
+        fresh = [key for key, _ in uncategorized.most_common()]
+    return fresh[:MAX_MERCHANTS]
+
+
+def _comparable_rules(rules: dict[str, dict[str, Any]]) -> list[str]:
+    """Rules sharing a word with a rule of another category: only those can be one business with two categories."""
+    by_word: dict[str, list[str]] = {}
+    for key in rules:
+        for word in _words(key):
+            by_word.setdefault(word, []).append(key)
+    keep = {key for keys in by_word.values() if len({rules[k]["category_id"] for k in keys}) > 1 for key in keys}
+    return sorted(keep)
+
+
 def _run(database: str, scope_id: str, run_id: str, model: str) -> None:
     from accounting.db import connect
 
     connection = connect(database)
     try:
         context = _context(connection, scope_id)
-        merchants = [key for key, _ in context["uncategorized"].most_common(MAX_MERCHANTS)]
+        merchants = _next_merchants(connection, scope_id, context["uncategorized"])
         merchant_batches = [merchants[i:i + MERCHANT_BATCH] for i in range(0, len(merchants), MERCHANT_BATCH)]
-        keys = sorted(context["rules"])
-        rule_batches = [keys[i:i + RULE_BATCH] for i in range(0, len(keys), RULE_BATCH)] if len(keys) >= 2 else []
+        keys = _comparable_rules(context["rules"])
+        rule_batches = [keys[i:i + RULE_BATCH] for i in range(0, len(keys), RULE_BATCH)]
         connection.execute("UPDATE ai_runs SET total_steps = ? WHERE id = ?", (len(merchant_batches) + len(rule_batches), run_id))
         connection.commit()
         found, seen = [], set()
         for batch in merchant_batches:
             found += _new_rule_suggestions(ask_model(model, _new_rules_prompt(batch, context)), batch, context, seen)
+            connection.executemany("INSERT OR IGNORE INTO ai_asked(scope_id, merchant_key) VALUES (?,?)", [(scope_id, key) for key in batch])
             connection.execute("UPDATE ai_runs SET done_steps = done_steps + 1 WHERE id = ?", (run_id,))
             connection.commit()
         for batch in rule_batches:
@@ -279,6 +321,14 @@ def _run(database: str, scope_id: str, run_id: str, model: str) -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+def stop_interrupted_runs(connection: sqlite3.Connection) -> int:
+    """At start-up: a run still marked running was cut off when the app closed (its thread is gone)."""
+    stopped = connection.execute("UPDATE ai_runs SET status = 'failed', error = 'Stopped because the app was closed. Run it again.', "
+                                 "finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status = 'running'").rowcount
+    connection.commit()
+    return stopped
 
 
 def state(connection: sqlite3.Connection, scope_id: str) -> dict[str, Any]:
