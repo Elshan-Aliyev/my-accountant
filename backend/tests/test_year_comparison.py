@@ -127,5 +127,5 @@ def test_comparison_is_fast_on_a_large_ledger(api):
     connection = connect(db_path)
     start = time.perf_counter()
     year_comparison(connection, PERSONAL)
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < 1.5  # about 0.2 s here; the limit catches a missing index, not machine load
     connection.close()
