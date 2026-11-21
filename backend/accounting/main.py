@@ -53,7 +53,7 @@ from accounting.todo import TodoError, todo
 from accounting.transaction_edits import EditError, edit_transaction
 from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
 from accounting.ledger_categories import rule_matches, save_transaction_categories
-from accounting.reports import ReportError, category_summary, period_summary
+from accounting.reports import ReportError, category_summary, period_summary, year_comparison
 from accounting.transfers import TransferError, decide, list_transfers, undo
 from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
 from accounting.staging import ReviewError, apply_review, assign_file_account, bulk_exclude_records, decorate_records, exclude_duplicate_rows, exclude_non_transactions, validate_batch
@@ -133,7 +133,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="Accounting Intelligence", version="0.4.6", lifespan=lifespan,
+    title="Accounting Intelligence", version="0.4.7", lifespan=lifespan,
     dependencies=[Depends(require_local_token)], docs_url=None, redoc_url=None, openapi_url=None,
 )
 app.add_middleware(
@@ -942,6 +942,18 @@ def get_period_summary(scope_id: str, period: str = "month", date_from: str | No
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+
+
+@app.get("/scopes/{scope_id}/reports/year-comparison")
+def get_year_comparison(scope_id: str, year: int | None = None, currency: str | None = None) -> dict:
+    """Read-only: money out and in by month and category for a year and the year before, over the same span of dates."""
+    try:
+        with _connection() as connection:
+            return year_comparison(connection, scope_id, year, currency)
+    except ReportError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 def _category_error(exc: CategoryError) -> HTTPException:
     return HTTPException(status_code=exc.status, detail=str(exc))

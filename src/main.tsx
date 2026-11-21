@@ -14,6 +14,8 @@ import { amountText, createTransferLoader, decisionRequest, gapText, legText, tr
 import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
 import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, formatSignedMinor, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { ChartsPanel } from "./ChartsPanel";
+import type { YearComparison } from "./charts";
 import { aiCheckPath, isRunning, learnedText, progressText, type AiModels, type AiState } from "./aiCheck";
 import { appliedText, applyConfirmText, checkPath, findingsSummary, tidyPath, type RuleFinding } from "./ruleCheck";
 import { HELP, TIPS_KEY, markSeen, parseSeen, serializeSeen, type HelpId } from "./help";
@@ -254,6 +256,9 @@ function App() {
   const [aiModel, setAiModel] = useState("");
   const [aiState, setAiState] = useState<AiState | null>(null);
   const [aiTicks, setAiTicks] = useState<Set<string>>(new Set());
+  // Charts & trends reload whenever the ledger changes (the same moments the summaries reload).
+  const [chartsKey, setChartsKey] = useState(0);
+  const fetchComparison = useCallback((path: string) => request<YearComparison>(configRef.current, path), []);
   // What is waiting in the selected scope (the To do list), and the first-use tips already seen on this computer.
   const [todoView, setTodoView] = useState<{ scopeId: string; data: Todo | null; error: string }>({ scopeId: "", data: null, error: "" });
   const [tipsSeen, setTipsSeen] = useState<Set<string>>(() => {
@@ -824,7 +829,7 @@ function App() {
       setTransferBusy(false);
       void transferLoader.current?.reload();
       void summaryLoader.current?.reload();
-      void periodLoader.current?.reload();
+      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
     }
   };
 
@@ -916,7 +921,7 @@ function App() {
       if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(summarizePosting(result));
       void registerLoader.current?.reload();
       void summaryLoader.current?.reload();
-      void periodLoader.current?.reload();
+      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
       void transferLoader.current?.reload();
     } catch (reason) {
       if (!isShown()) return;
@@ -1460,7 +1465,7 @@ function App() {
       void registerLoader.current?.reload();
       if ("amount_minor" in body || "direction" in body || "transaction_date" in body) {
         void summaryLoader.current?.reload();
-        void periodLoader.current?.reload();
+        void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
       }
     } catch (reason) {
       setLedgerMessage(`Nothing was changed: ${reason instanceof Error ? reason.message : "request failed"}`);
@@ -1495,7 +1500,7 @@ function App() {
       setLedgerSelection(new Set());
       void registerLoader.current?.reload();
       void summaryLoader.current?.reload();
-      void periodLoader.current?.reload();
+      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
     } catch (reason) {
       setLedgerMessage(`Nothing was changed: ${reason instanceof Error ? reason.message : "request failed"}`);
       return;
@@ -1608,7 +1613,7 @@ function App() {
       setLedgerSelection(new Set());
       void registerLoader.current?.reload();
       void summaryLoader.current?.reload();
-      void periodLoader.current?.reload();
+      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
       if (result.rules_saved) void rulesLoader.current?.load();
     } catch (reason) {
       // Nothing was saved (a save is all or nothing); the unsaved changes stay so they can be fixed and saved again.
@@ -1647,6 +1652,7 @@ function App() {
         <a className="nav-item" href="#imports"><span className="nav-icon">↥</span> Statement imports</a>
         <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
         <a className="nav-item" href="#transfers"><span className="nav-icon">⇄</span> Transfers</a>
+        <a className="nav-item" href="#charts"><span className="nav-icon">◔</span> Charts &amp; trends</a>
         <a className="nav-item" href="#category-summary"><span className="nav-icon">Σ</span> Category summary</a>
         <a className="nav-item" href="#period-summary"><span className="nav-icon">▦</span> Period summary</a>
         <div className="nav-label">SETTINGS</div>
@@ -2489,6 +2495,9 @@ function App() {
               </div>
             ))}
           </section>
+
+          <ChartsPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={chartsKey}
+            fetchComparison={fetchComparison} help={<HelpTip id="charts" />} />
 
           <section className="register-section" id="category-summary">
             <div className="section-heading-row">

@@ -157,3 +157,89 @@ def period_summary(connection: sqlite3.Connection, scope_id: str, period: str = 
     return {"scope_id": scope_id, "period": period, "date_from": date_from, "date_to": date_to,
             "transaction_count": sum(c["totals"]["transaction_count"] for c in currencies) + unknown,
             "amount_unknown_count": unknown, "transfer_candidate_count": candidate_count(connection, scope_id), "currencies": currencies}
+
+
+# --- Step 5: comparison with last year -------------------------------------------------------------------------------
+# One currency, one calendar year against the year before, over the same span: a year still running (its latest
+# transaction is in that year) is cut at that day in both years, so a partial year is never set against a full one.
+# Confirmed transfers and removed duplicates are left out; money out and money in are the gross posted amounts.
+_CURRENCY = re.compile(r"[A-Z]{3}")
+_COMPARE = (
+    "SELECT CAST(substr(t.transaction_date, 1, 4) AS INTEGER) AS year, CAST(substr(t.transaction_date, 6, 2) AS INTEGER) AS month, "
+    "t.category_id AS category_id, COUNT(*) AS n, SUM(COALESCE(t.withdrawal_hst_minor, 0)) AS out_minor, "
+    "SUM(COALESCE(t.deposit_hst_minor, 0)) AS in_minor "
+    f"FROM transactions t WHERE t.scope_id = ? AND t.original_currency = ? AND t.removed_at IS NULL AND {_HAS_AMOUNT} "
+    f"AND {_VALID_DATE} AND ((t.transaction_date BETWEEN ? AND ?) OR (t.transaction_date BETWEEN ? AND ?)) AND NOT {_TRANSFER} "
+    "GROUP BY 1, 2, 3"
+)
+
+
+def _span_end(year: int, through: str | None) -> str:
+    if through is None:
+        return f"{year}-12-31"
+    if through == "02-29":
+        try:
+            dt.date(year, 2, 29)
+        except ValueError:
+            return f"{year}-02-28"
+    return f"{year}-{through}"
+
+
+def year_comparison(connection: sqlite3.Connection, scope_id: str, year: int | None = None,
+                    currency: str | None = None) -> dict[str, Any]:
+    """Money out and in by month and by category for ``year`` and the year before, over the same span of dates."""
+    if year is not None and not 1900 <= year <= 2999:
+        raise ValueError("year must be between 1900 and 2999")
+    if currency is not None and not _CURRENCY.fullmatch(currency):
+        raise ValueError("currency must be a three-letter code such as CAD")
+    if connection.execute("SELECT 1 FROM accounting_scopes WHERE id = ?", (scope_id,)).fetchone() is None:
+        raise ReportError(NOT_FOUND)
+    usable = f"t.scope_id = ? AND t.removed_at IS NULL AND {_HAS_AMOUNT} AND {_VALID_DATE}"
+    counts = connection.execute(f"SELECT t.original_currency, COUNT(*) FROM transactions t WHERE {usable} GROUP BY 1 "
+                                "ORDER BY 2 DESC, 1", (scope_id,)).fetchall()
+    currencies = sorted(row[0] for row in counts)
+    currency = currency or (counts[0][0] if counts else None)
+    empty = {"scope_id": scope_id, "currency": currency, "currencies": currencies, "years": [], "year": None,
+             "previous_year": None, "through": None, "totals": None, "months": [], "categories": []}
+    if currency is None:
+        return empty
+    years = [row[0] for row in connection.execute(
+        f"SELECT DISTINCT CAST(substr(t.transaction_date, 1, 4) AS INTEGER) FROM transactions t WHERE {usable} "
+        "AND t.original_currency = ? ORDER BY 1 DESC", (scope_id, currency))]
+    if not years:
+        return empty
+    year = year or years[0]
+    latest = connection.execute(f"SELECT MAX(t.transaction_date) FROM transactions t WHERE {usable} AND t.original_currency = ?",
+                                (scope_id, currency)).fetchone()[0]
+    through = latest[5:] if latest.startswith(f"{year}-") and latest[5:] != "12-31" else None
+    previous = year - 1
+    rows = connection.execute(_COMPARE, (scope_id, currency, f"{year}-01-01", _span_end(year, through),
+                                         f"{previous}-01-01", _span_end(previous, through))).fetchall()
+    last_month = int(through[:2]) if through else 12
+    totals = {key: {"money_out_minor": 0, "money_in_minor": 0, "transaction_count": 0, "uncategorized_out_minor": 0}
+              for key in ("current", "previous")}
+    months = [{"month": m, "current_out_minor": 0, "previous_out_minor": 0, "current_in_minor": 0, "previous_in_minor": 0}
+              if m <= last_month else
+              {"month": m, "current_out_minor": None, "previous_out_minor": None, "current_in_minor": None, "previous_in_minor": None}
+              for m in range(1, 13)]
+    by_category: dict[str | None, dict[str, int]] = {}
+    for row_year, month, category_id, n, out_minor, in_minor in rows:
+        key = "current" if row_year == year else "previous"
+        total = totals[key]
+        total["money_out_minor"] += out_minor
+        total["money_in_minor"] += in_minor
+        total["transaction_count"] += n
+        if category_id is None:
+            total["uncategorized_out_minor"] += out_minor
+        months[month - 1][f"{key}_out_minor"] += out_minor
+        months[month - 1][f"{key}_in_minor"] += in_minor
+        entry = by_category.setdefault(category_id, {"current_out_minor": 0, "previous_out_minor": 0,
+                                                     "current_in_minor": 0, "previous_in_minor": 0})
+        entry[f"{key}_out_minor"] += out_minor
+        entry[f"{key}_in_minor"] += in_minor
+    names = dict(connection.execute("SELECT id, name FROM expense_categories WHERE scope_id = ?", (scope_id,)).fetchall())
+    categories = [{"category_id": cid, "category": names.get(cid) if cid else None} | figures for cid, figures in by_category.items()]
+    categories.sort(key=lambda c: (-max(c["current_out_minor"], c["previous_out_minor"]),
+                                   -max(c["current_in_minor"], c["previous_in_minor"]), (c["category"] or "").casefold()))
+    return {"scope_id": scope_id, "currency": currency, "currencies": currencies, "years": years, "year": year,
+            "previous_year": previous, "through": through, "totals": totals, "months": months, "categories": categories}
