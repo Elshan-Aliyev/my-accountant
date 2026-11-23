@@ -36,10 +36,10 @@ STARTER_CATEGORIES = (
 # A phone wallet's tag at the end of a card line ("... TORONTO ON (Apple Pay)"): how the card was used, not who was paid.
 _WALLETS = {("(apple", "pay)"), ("(google", "pay)"), ("(samsung", "pay)")}
 _PROVINCES = {"ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"}
-# A bank's transaction-type prefix ("C-IDP PURCHASE-6181", "POS PURCHASE", "VISA DEBIT PURCHASE - 5678", "OPOS 0042"),
+# A bank's transaction-type prefix ("C-IDP PURCHASE-6181", "POS PURCHASE", "VISA DEBIT PURCHASE - 5678", "VISA DEBIT REFUND", "OPOS 0042"),
 # with the terminal or card number that follows it. It says how the card was used, never who was paid.
 _BANK_PREFIX = re.compile(
-    r"^(?:(?:(?:c-)?idp|opos|pos)(?: purchase| [a-z]+(?=-(?:\s*\d|\s|$)))?|(?:interac|visa debit|debit) purchase)"
+    r"^(?:(?:(?:c-)?idp|opos|pos)(?: purchase| [a-z]+(?=-(?:\s*\d|\s|$)))?|(?:interac|visa debit|debit) (?:purchase|refund|return|reversal))"
     r"(?:\s*-\s*\d*|\s+\d+)?(?:\s+|$)")
 
 

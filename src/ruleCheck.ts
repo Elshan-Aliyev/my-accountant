@@ -2,13 +2,14 @@
  * before → after; the user ticks the fixes to apply (all start ticked) and applies them together. */
 
 export type RuleFinding = {
-  id: string; kind: "redundant" | "disagrees" | "inactive_category" | "merchant_clash" | "combine";
+  id: string; kind: "redundant" | "disagrees" | "inactive_category" | "merchant_clash" | "combine" | "bank_words" | "learned";
   title: string; detail: string; before: string[]; after: string[];
 };
 
 export const KIND_LABELS: Record<RuleFinding["kind"], string> = {
   redundant: "do nothing extra", disagrees: "disagree with your choices", inactive_category: "use a deactivated category",
-  merchant_clash: "clash with the merchant list", combine: "can be combined",
+  merchant_clash: "clash with the merchant list", combine: "can be combined", bank_words: "name bank wording, not a merchant",
+  learned: "new from learned patterns",
 };
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;

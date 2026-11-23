@@ -168,3 +168,17 @@ def test_the_check_is_fast_with_many_rules_and_choices(api):
     check_rules(connection, PERSONAL)
     assert time.perf_counter() - start < 1
     connection.close()
+
+
+def test_a_rule_on_bank_wording_alone_is_stopped(api):
+    import sqlite3
+    client, db_path, _ = api
+    [refunds] = cats(client, "Refunds")
+    connection = sqlite3.connect(db_path)
+    connection.execute("INSERT INTO vendor_rules(id, scope_id, match_key, category_id) VALUES ('bank', ?, 'visa debit refund', ?)", (PERSONAL, refunds))
+    connection.commit()
+    connection.close()
+    [finding] = check(client)
+    assert finding["kind"] == "bank_words" and finding["before"] == ["visa debit refund → Refunds"] and finding["after"] == []
+    assert "names no merchant" in finding["detail"]
+    assert tidy(client, [finding["id"]]).status_code == 200 and active_rules(client) == {}

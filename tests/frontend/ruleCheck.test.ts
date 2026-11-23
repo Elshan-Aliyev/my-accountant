@@ -9,7 +9,8 @@ function finding(id: string, kind: RuleFinding["kind"]): RuleFinding {
 }
 
 test("every kind of finding has a plain label", () => {
-  assert.deepEqual(Object.keys(KIND_LABELS).sort(), ["combine", "disagrees", "inactive_category", "merchant_clash", "redundant"]);
+  assert.deepEqual(Object.keys(KIND_LABELS).sort(), ["bank_words", "combine", "disagrees", "inactive_category", "learned", "merchant_clash", "redundant"]);
+  assert.equal(findingsSummary([finding("1", "bank_words"), finding("2", "learned")]), "2 rules to tidy: 1 name bank wording, not a merchant, 1 new from learned patterns");
 });
 
 test("the summary counts findings by kind, most common first", () => {

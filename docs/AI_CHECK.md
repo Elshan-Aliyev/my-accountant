@@ -51,3 +51,11 @@ A phone wallet tag ("(Apple Pay)", "(Google Pay)", "(Samsung Pay)") is not part 
 `MEGAMART THORNHILL ON (Apple Pay)` and `MEGAMART THORNHILL ON` are one merchant. A rule saved with the tag still matches.
 
 Merchants whose cards were neither applied nor rejected are asked again on the next run, which replaces those cards.
+
+## What counts as one business
+
+The model is never shown bank wording as a merchant: "VISA DEBIT REFUND MEGAMART" is the merchant "megamart", and
+rules made only of bank wording are left out of the prompts. Code then checks the model's "same business" answers:
+the names must start with the same business name, written alike once symbols and vowels are set aside ("wal*mart" =
+"walmart", "amzn" = "amazon"). Sharing a town or another later word is not enough; such answers are dropped, and a
+"like" that fails this test is ignored.

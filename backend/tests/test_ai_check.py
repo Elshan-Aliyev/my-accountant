@@ -311,3 +311,27 @@ def test_merchants_left_undecided_are_asked_again_on_the_next_run(api, model, mo
     model["prompts"].clear()
     run(client)  # the thornhill card was neither applied nor rejected: thornhill is asked again, not skipped
     assert "megamart thornhill" in model["prompts"][0]
+
+
+def test_rules_that_share_no_name_are_never_one_business(api, model):
+    client, db_path, _ = api
+    home, groceries = (category(client, PERSONAL, name).json()["id"] for name in ("Home", "Groceries"))
+    add_rule(client, PERSONAL, "Megamart Thornhill", home)
+    add_rule(client, PERSONAL, "Megamart Kingston", groceries)
+    add_rule(client, PERSONAL, "Otherco Kingston", home)
+    model["answers"]["same_business"] = {"same_business": [
+        {"rules": ["megamart thornhill", "megamart kingston"], "category": "Home"},  # one name: kept
+        {"rules": ["megamart thornhill", "otherco kingston"], "category": "Home"},   # nothing in common: dropped
+    ]}
+    model["answers"]["same_business"]["same_business"].append({"rules": ["otherco kingston", "megamart kingston"], "category": "Home"})  # a town only: dropped
+    body = run(client)
+    assert [s["before"] for s in body["suggestions"]] == [["megamart kingston → Groceries", "megamart thornhill → Home"]]
+
+
+def test_bank_wording_is_never_sent_to_the_model_as_a_merchant(api, model):
+    client, db_path, _ = api
+    category(client, PERSONAL, "Home")
+    seed(db_path, PERSONAL, [("2026-03-01", "VISA DEBIT REFUND OTHERCO", None, 500), ("2026-03-02", "VISA DEBIT REVERSAL MEGAMART", None, 900)])
+    run(client)
+    prompt = chr(10).join(model["prompts"])
+    assert "otherco" in prompt and "megamart" in prompt and "visa debit" not in prompt

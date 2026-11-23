@@ -54,6 +54,12 @@ def by_description(client, scope, batch_id):
     ("C-IDP REFUNDS-6181 SYNTHETIC SHOP", "synthetic shop"),  # another transaction word joined to the terminal number
     ("POS COFFEE HOUSE", "coffee house"),
     ("POS COFFEE-HOUSE 1234", "coffee-house"),  # a hyphenated name is not a transaction word
+    # A refund or reversal names the merchant after the bank's words, like a purchase does.
+    ("VISA DEBIT REFUND SYNTHETIC SHOP.CA", "synthetic shop.ca"),
+    ("VISA DEBIT REVERSAL SYNTHETIC CAFE #12", "synthetic cafe"),
+    ("VISA DEBIT RETURN - 5678 SYNTHETIC SHOP", "synthetic shop"),
+    ("DEBIT REFUND SYNTHETIC SHOP", "synthetic shop"),
+    ("VISA DEBIT REFUND", "visa debit refund"),  # no merchant at all: the exact key is kept
     # A phone wallet tag says how the card was used, not who was paid; the province before it goes too.
     ("SYNTHETIC MART THORNHILL ON (Apple Pay)", "synthetic mart thornhill"),
     ("SYNTHETIC CAFE #12 TORONTO ON (Google Pay)", "synthetic cafe"),
@@ -76,7 +82,7 @@ def test_a_rule_saved_with_a_wallet_tag_still_matches():
 
 
 @pytest.mark.parametrize("key,prefix_only", [
-    ("c-idp", True), ("c-idp purchase-", True), ("c-idp refunds-", True), ("c-idp purchase-6181", True), ("pos", True), ("visa debit purchase", True),
+    ("visa debit refund", True), ("visa debit reversal", True), ("c-idp", True), ("c-idp purchase-", True), ("c-idp refunds-", True), ("c-idp purchase-6181", True), ("pos", True), ("visa debit purchase", True),
     ("tim hortons", False), ("purchase interest", False), ("synthetic grocer", False),
 ])
 def test_a_key_made_only_of_a_bank_prefix_is_recognised(key, prefix_only):

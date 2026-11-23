@@ -32,7 +32,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from accounting.categories import _audit, active_rules, merchant_key, rule_for, save_rule
+from accounting.categories import _audit, active_rules, is_prefix_only, merchant_key, rule_for, save_rule
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 UNAVAILABLE = "The local AI (Ollama) is not running on this computer. Start Ollama and try again."
@@ -44,7 +44,8 @@ PROMOTE_AFTER = 3
 PREFERRED_MODELS = ("llama3.1:latest", "llama3.1:8b", "llama3.2:3b")
 MERCHANT_BATCH, RULE_BATCH, MAX_MERCHANTS, RULES_IN_PROMPT = 15, 30, 60, 30
 _SHORT_WORDS = 4
-_COMMON = {"the", "and", "for", "from", "with", "payment", "purchase", "transfer", "deposit", "withdrawal", "interac", "online", "bill", "pos"}
+_COMMON = {"the", "and", "for", "from", "with", "payment", "purchase", "transfer", "deposit", "withdrawal", "interac", "online", "bill", "pos",
+           "visa", "debit", "credit", "refund", "return", "reversal", "memo"}
 
 
 class AiError(ValueError):
@@ -114,8 +115,22 @@ def _uncategorized(connection: sqlite3.Connection, scope_id: str, applying: dict
     return counts
 
 
+def _name_form(key: str) -> str:
+    """A merchant's first word reduced to its letters, first letter plus consonants: "wal*mart" and "walmart" agree,
+    and so do "amzn" and "amazon"."""
+    letters = "".join(ch for ch in key.split(" ")[0] if ch.isalpha())
+    return letters[:1] + "".join(ch for ch in letters[1:] if ch not in "aeiouy")
+
+
+def _same_name(a: str, b: str) -> bool:
+    """Whether two merchant names can be one business: they start with the same name (first word), written alike."""
+    form_a, form_b = _name_form(a), _name_form(b)
+    return len(form_a) >= 3 and form_a == form_b
+
+
 def _context(connection: sqlite3.Connection, scope_id: str) -> dict[str, Any]:
-    applying = active_rules(connection, scope_id)
+    # A rule on bank wording alone ("visa debit refund") names no merchant; the model never sees it as one.
+    applying = {key: rule for key, rule in active_rules(connection, scope_id).items() if not is_prefix_only(key)}
     categories = {name.casefold(): (category_id, name) for category_id, name in connection.execute(
         "SELECT id, name FROM expense_categories WHERE scope_id = ? AND is_active = 1 ORDER BY name", (scope_id,))}
     rejected = {row[0] for row in connection.execute(
@@ -201,7 +216,7 @@ def _new_rule_suggestions(answer: Any, merchants: list[str], context: dict[str, 
         if dedupe in seen or dedupe in context["rejected"]:
             continue
         seen.add(dedupe)
-        like = like if like in context["rules"] else ""
+        like = like if like in context["rules"] and _same_name(merchant, like) else ""
         alias = _alias(merchant, like) if like else None
         teaches = ({"kind": "alias", "signature": "|".join(sorted(alias)), "pattern": f"{alias[0]} ≈ {alias[1]}", "words": list(alias)}
                    if alias else None if like else
@@ -271,6 +286,8 @@ def _align_suggestions(answer: Any, context: dict[str, Any], seen: set[str]) -> 
         keys = sorted({str(key).strip().casefold() for key in item["rules"]})
         category = context["categories"].get(str(item.get("category") or "").strip().casefold())
         if len(keys) < 2 or category is None or any(key not in context["rules"] for key in keys):
+            continue
+        if not all(_same_name(keys[0], key) for key in keys[1:]):  # a shared town or word is not one business
             continue
         current = {context["rules"][key]["category_id"] for key in keys}
         if len(current) < 2 or category[0] not in current:

@@ -4,6 +4,8 @@ Nothing changes until the user accepts findings (``tidy``); a tidy applies every
 findings the check still reports (anything else is refused: the rules changed since the user looked).
 
 Findings, each about active rules only:
+- ``bank_words``: the rule's words are only a bank's transaction wording ("visa debit refund"), not a merchant. It
+  would give every such transaction one category whoever was paid, so it matches nothing. Fix: stop it.
 - ``redundant``: a shorter rule already gives the same category. Fix: stop it (matching does not change).
 - ``disagrees``: of the user's own category choices on posted transactions the rule matches, at least two and more
   than half are one other category. Fix: point the rule at that category. A single exception is never a finding.
@@ -81,6 +83,12 @@ def check_rules(connection: sqlite3.Connection, scope_id: str) -> list[dict[str,
             findings.append(_finding("inactive_category", [row["id"]], "Rule for a deactivated category",
                                      f"Its category {category} is deactivated, so this rule does nothing.",
                                      [_line(key, category)], [], {"stop": [row["id"]]}))
+            flagged.add(row["id"])
+            continue
+        if is_prefix_only(key):
+            findings.append(_finding("bank_words", [row["id"]], "Rule on bank wording, not a merchant",
+                                     f"“{key}” is how the bank describes the payment and names no merchant; the merchant after it decides "
+                                     "the category. This rule no longer matches anything.", [_line(key, category)], [], {"stop": [row["id"]]}))
             flagged.add(row["id"])
             continue
         cover = covering_rule(applying, key)

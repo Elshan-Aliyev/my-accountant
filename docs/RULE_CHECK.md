@@ -19,3 +19,9 @@ finding possible (for example a further combine); the check shows it next time.
 
 The To do list counts these findings as "rules to tidy". This is the definitive layer the planned AI rule check
 builds on: an AI finding the user accepts three times becomes a definitive check here.
+
+## Rules on bank wording (`bank_words`)
+
+A rule whose words are only how the bank describes the payment ("visa debit refund", "c-idp purchase") names no
+merchant. Refunds, returns and reversals are read like purchases: the merchant after the bank's words decides the
+category, so a refund from a merchant gets that merchant's rule. Such a rule matches nothing; the fix stops it.
