@@ -1830,7 +1830,7 @@ function App() {
                     onChange={(e) => setAiTicks((current) => { const next = new Set(current); if (e.target.checked) next.add(item.id); else next.delete(item.id); return next; })} />
                   <span className="rule-finding-text"><strong>{item.title}</strong><small>{item.detail}</small>
                     <button className="link-button" onClick={() => void decideAi([item.id], false)} disabled={categoryBusy}>Not this</button></span>
-                  <span className="rule-before">{item.before.map((line) => <span key={line}>{line}</span>)}</span>
+                  <span className={`rule-before ${item.kind === "ai_new_rule" ? "today" : ""}`}>{item.kind === "ai_new_rule" && <em>Today</em>}{item.before.map((line) => <span key={line}>{line}</span>)}</span>
                   <span className="rule-arrow" aria-hidden="true">→</span>
                   <span className="rule-after">{item.after.map((line) => <span key={line}>{line}</span>)}</span>
                 </div>

@@ -33,6 +33,8 @@ STARTER_CATEGORIES = (
     "Office Supplies", "Software & Subscriptions", "Professional Services", "Bank Fees & Interest",
     "Travel & Accommodation", "Entertainment & Recreation", "Education", "Taxes & Government Fees", "Donations",
 )
+# A phone wallet's tag at the end of a card line ("... TORONTO ON (Apple Pay)"): how the card was used, not who was paid.
+_WALLETS = {("(apple", "pay)"), ("(google", "pay)"), ("(samsung", "pay)")}
 _PROVINCES = {"ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"}
 # A bank's transaction-type prefix ("C-IDP PURCHASE-6181", "POS PURCHASE", "VISA DEBIT PURCHASE - 5678", "OPOS 0042"),
 # with the terminal or card number that follows it. It says how the card was used, never who was paid.
@@ -54,8 +56,9 @@ def match_key(description: str | None) -> str:
     return re.sub(r"\s+", " ", (description or "").strip()).casefold()
 
 
-def merchant_key(description: str | None) -> str:
-    """The merchant part of a description: the exact key without store numbers, reference codes and a trailing province.
+def merchant_key(description: str | None, keep_wallet: bool = False) -> str:
+    """The merchant part of a description: the exact key without store numbers, reference codes, a phone wallet tag
+    ("(apple pay)") and a trailing province. ``keep_wallet`` gives the form used before wallet tags were dropped.
 
     Only numbers, codes and a few card-terminal prefixes are removed, never words of the name. When nothing
     name-like (3+ letters) would remain, the exact key is returned unchanged.
@@ -74,6 +77,8 @@ def merchant_key(description: str | None) -> str:
         tokens.append(token)
     while tokens and not any(ch.isalnum() for ch in tokens[-1]):
         tokens.pop()
+    if not keep_wallet and len(tokens) > 2 and tuple(tokens[-2:]) in _WALLETS:
+        del tokens[-2:]
     if len(tokens) > 2 and tokens[-1] in _PROVINCES:
         tokens.pop()
     key = " ".join(tokens)
@@ -107,11 +112,16 @@ def rule_for(rules: dict[str, dict[str, Any]], description: str | None) -> dict[
         return None
     if exact in rules:
         return rules[exact] | {"match": exact}
-    tokens = merchant_key(description).split(" ")
-    for size in range(len(tokens), 0, -1):
-        key = " ".join(tokens[:size])
-        if key in rules and (size == len(tokens) or not is_prefix_only(key)):
-            return rules[key] | {"match": key}
+    current = merchant_key(description)
+    legacy = merchant_key(description, keep_wallet=True)  # a rule saved while wallet tags were still part of the name
+    if legacy != current and legacy in rules:
+        return rules[legacy] | {"match": legacy}
+    for full in (current, legacy) if legacy != current else (current,):
+        tokens = full.split(" ")
+        for size in range(len(tokens), 0, -1):
+            key = " ".join(tokens[:size])
+            if key in rules and (size == len(tokens) or not is_prefix_only(key)):
+                return rules[key] | {"match": key}
     return None
 
 

@@ -35,3 +35,19 @@ An accepted suggestion records what it taught:
 When the same pattern has been accepted 3 times it is promoted: the definitive rule check then finds such
 merchants itself, without the AI (finding "New rule from a learned pattern"). The panel lists every pattern with how
 many times it was accepted.
+
+## Branches of one business become one rule
+
+The model answers merchant by merchant. Code then looks at all of a run's answers together: when two or more
+merchants that start with the same distinctive word (or two words, when the first is short) got the same category,
+they become one suggestion for a rule on those words, for example `megamart thornhill` and `megamart kingston` →
+`megamart → Groceries`. Rules match on leading words, so that one rule covers every branch, now and later. The card
+lists every merchant the rule would cover, marking any the AI was unsure about or has not checked yet.
+
+They stay separate cards when an answer or an existing rule starting with those words has another category, when a
+rule on those words already exists, or when the user rejected that merged rule before.
+
+A phone wallet tag ("(Apple Pay)", "(Google Pay)", "(Samsung Pay)") is not part of a merchant name, so
+`MEGAMART THORNHILL ON (Apple Pay)` and `MEGAMART THORNHILL ON` are one merchant. A rule saved with the tag still matches.
+
+Merchants whose cards were neither applied nor rejected are asked again on the next run, which replaces those cards.

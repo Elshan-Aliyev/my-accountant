@@ -54,9 +54,25 @@ def by_description(client, scope, batch_id):
     ("C-IDP REFUNDS-6181 SYNTHETIC SHOP", "synthetic shop"),  # another transaction word joined to the terminal number
     ("POS COFFEE HOUSE", "coffee house"),
     ("POS COFFEE-HOUSE 1234", "coffee-house"),  # a hyphenated name is not a transaction word
+    # A phone wallet tag says how the card was used, not who was paid; the province before it goes too.
+    ("SYNTHETIC MART THORNHILL ON (Apple Pay)", "synthetic mart thornhill"),
+    ("SYNTHETIC CAFE #12 TORONTO ON (Google Pay)", "synthetic cafe"),
+    ("SYNTHETIC TRANSIT (Apple Pay)", "synthetic transit"),
+    ("(Apple Pay)", "(apple pay)"),  # nothing name-like is left: the exact key is kept
 ])
 def test_merchant_key_drops_store_numbers_references_and_province(description, key):
     assert merchant_key(description) == key
+
+
+def test_a_rule_saved_with_a_wallet_tag_still_matches():
+    from accounting.categories import rule_for
+    rules = {"synthetic mart thornhill on (apple pay)": {"category_id": "c1"}}
+    assert rule_for(rules, "SYNTHETIC MART THORNHILL ON (Apple Pay) 1234")["category_id"] == "c1"
+    assert rule_for({"synthetic mart": {"category_id": "c2"}}, "SYNTHETIC MART THORNHILL ON (Apple Pay)")["category_id"] == "c2"
+    # The longer, older rule still wins over a shorter one, as it did before.
+    both = rules | {"synthetic mart": {"category_id": "c2"}}
+    assert rule_for(both, "SYNTHETIC MART THORNHILL ON (Apple Pay)")["category_id"] == "c1"
+    assert rule_for(both, "SYNTHETIC MART THORNHILL ON (Apple Pay) 4421")["category_id"] == "c1"
 
 
 @pytest.mark.parametrize("key,prefix_only", [

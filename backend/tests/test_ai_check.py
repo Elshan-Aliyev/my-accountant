@@ -90,7 +90,7 @@ def test_suggestions_are_checked_before_they_are_shown(api, model):
     found = {(s["kind"], tuple(s["after"])) for s in body["suggestions"]}
     assert found == {("ai_new_rule", ("synthetic amzn mktp → Shopping",)), ("ai_new_rule", ("synthetic olive branch → Groceries",))}
     amzn = next(s for s in body["suggestions"] if "amzn" in s["after"][0])
-    assert "synthetic amazon" in amzn["detail"] and amzn["before"] == ["synthetic amzn mktp → no rule (1 uncategorized)"]
+    assert "synthetic amazon" in amzn["detail"] and amzn["before"] == ["synthetic amzn mktp: no rule (1 uncategorized)"]
     prompt = "\n".join(model["prompts"])
     assert "synthetic amzn mktp" in prompt and "Shopping" in prompt and "1000" not in prompt  # names only, never amounts
 
@@ -99,14 +99,14 @@ def test_accepting_creates_the_rule_and_rejecting_keeps_it_from_coming_back(api,
     client, db_path, _ = api
     setup(client, db_path)
     model["answers"]["new_rules"] = {"new_rules": [{"merchant": "synthetic amzn mktp", "category": "Shopping", "like": "synthetic amazon"},
-                                                   {"merchant": "synthetic olive branch", "category": "Shopping"}]}
+                                                   {"merchant": "synthetic olive branch", "category": "Groceries"}]}
     body = run(client)
     amzn, olive = sorted(body["suggestions"], key=lambda s: s["after"][0])
     assert apply(client, [amzn["id"]]).json() == {"applied": 1}
     assert reject(client, [olive["id"]]).json() == {"rejected": 1}
     assert rules(client)["synthetic amzn mktp"] == "Shopping" and "synthetic olive branch" not in rules(client)
     again = run(client)
-    assert again["suggestions"] == []  # amzn now has a rule; olive → Shopping was rejected
+    assert again["suggestions"] == []  # amzn now has a rule; olive → Groceries was rejected
     assert apply(client, [amzn["id"]]).status_code == 409
     assert audit(db_path, "ai_suggestions_applied") and audit(db_path, "ai_suggestions_rejected")
 
@@ -240,3 +240,74 @@ def test_a_run_cut_off_by_closing_the_app_is_marked_stopped_at_start(api, model)
     body = client.get(f"/scopes/{PERSONAL}/ai-check").json()
     assert body["run"]["status"] == "failed" and "closed" in body["run"]["error"]
     run(client)  # a new run can start
+
+
+def branches(client, db_path, extra=()):
+    groceries = category(client, PERSONAL, "Groceries").json()["id"]
+    category(client, PERSONAL, "Transportation")
+    seed(db_path, PERSONAL, [("2026-03-01", "MEGAMART THORNHILL ON", 1000, None), ("2026-03-02", "MEGAMART THORNHILL ON (Apple Pay)", 500, None),
+                             ("2026-03-03", "MEGAMART KINGSTON ON", 700, None), *extra])
+    return groceries
+
+
+def answer(model, *pairs):
+    model["answers"]["new_rules"] = {"new_rules": [{"merchant": m, "category": c, "like": ""} for m, c in pairs]}
+
+
+def test_answers_for_branches_of_one_business_become_one_rule(api, model):
+    client, db_path, _ = api
+    branches(client, db_path, [("2026-03-04", "MEGAMART BARRIE ON", 300, None)])
+    answer(model, ("megamart thornhill", "Groceries"), ("megamart kingston", "Groceries"))
+    body = run(client)
+    assert len(body["suggestions"]) == 1
+    merged = body["suggestions"][0]
+    assert merged["after"] == ["megamart → Groceries"]
+    assert "4 uncategorized transactions" in merged["detail"]
+    # Today: each merchant it covers, plainly; the one the AI did not look at is marked.
+    assert merged["before"] == ["megamart thornhill: no rule (2 uncategorized)", "megamart kingston: no rule (1 uncategorized)",
+                                "megamart barrie: no rule (1 uncategorized, the AI was unsure)"]
+    assert apply(client, [merged["id"]]).json() == {"applied": 1}
+    assert rules(client) == {"megamart": "Groceries"}
+
+
+def test_a_merged_rule_names_branches_the_ai_has_not_looked_at_yet(api, model, monkeypatch):
+    client, db_path, _ = api
+    branches(client, db_path, [("2026-03-04", "MEGAMART BARRIE ON", 300, None)])
+    monkeypatch.setattr(ai, "MAX_MERCHANTS", 2)
+    answer(model, ("megamart thornhill", "Groceries"), ("megamart kingston", "Groceries"))
+    assert run(client)["suggestions"][0]["before"][-1] == "megamart barrie: no rule (1 uncategorized, not checked by the AI yet)"
+
+
+def test_branches_are_not_merged_when_categories_disagree(api, model):
+    client, db_path, _ = api
+    branches(client, db_path)
+    answer(model, ("megamart thornhill", "Groceries"), ("megamart kingston", "Transportation"))
+    assert sorted(s["after"][0] for s in run(client)["suggestions"]) == ["megamart kingston → Transportation", "megamart thornhill → Groceries"]
+
+
+def test_branches_are_not_merged_over_a_rule_with_another_category(api, model):
+    client, db_path, _ = api
+    branches(client, db_path)
+    add_rule(client, PERSONAL, "Megamart Pharmacy", category(client, PERSONAL, "Health").json()["id"])
+    answer(model, ("megamart thornhill", "Groceries"), ("megamart kingston", "Groceries"))
+    assert len(run(client)["suggestions"]) == 2
+
+
+def test_a_rejected_merge_comes_back_as_separate_rules(api, model):
+    client, db_path, _ = api
+    branches(client, db_path)
+    answer(model, ("megamart thornhill", "Groceries"), ("megamart kingston", "Groceries"))
+    merged = run(client)["suggestions"]
+    assert reject(client, [merged[0]["id"]]).json() == {"rejected": 1}
+    assert sorted(s["after"][0] for s in run(client)["suggestions"]) == ["megamart kingston → Groceries", "megamart thornhill → Groceries"]
+
+
+def test_merchants_left_undecided_are_asked_again_on_the_next_run(api, model, monkeypatch):
+    client, db_path, _ = api
+    branches(client, db_path, [("2026-03-04", "OTHERCO NORTH", 300, None)])
+    monkeypatch.setattr(ai, "MAX_MERCHANTS", 1)
+    answer(model, ("megamart thornhill", "Groceries"))
+    assert [s["after"] for s in run(client)["suggestions"]] == [["megamart thornhill → Groceries"]]
+    model["prompts"].clear()
+    run(client)  # the thornhill card was neither applied nor rejected: thornhill is asked again, not skipped
+    assert "megamart thornhill" in model["prompts"][0]

@@ -412,3 +412,6 @@ a.nav-item { text-decoration: none; }
 .ch-cat-values { display: flex; flex-direction: column; text-align: right; font-variant-numeric: tabular-nums; }
 .ch-cat-values small { color: var(--ch-muted); }
 .ch-change { text-align: right; font-weight: 600; }
+/* A new rule replaces nothing: its "today" side reads plainly, not struck through. */
+.rule-before.today span { color: var(--ink); text-decoration: none; font-weight: 400; }
+.rule-before.today em { color: var(--muted); font-style: normal; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }

@@ -211,9 +211,55 @@ def _new_rule_suggestions(answer: Any, merchants: list[str], context: dict[str, 
         found.append({"kind": "ai_new_rule", "dedupe_key": dedupe, "title": "New rule for an uncategorized merchant",
                       "detail": (f"Looks like the same business as your rule “{like}”." if like else "The AI recognises this merchant.")
                       + f" {count} uncategorized transaction{'s' if count != 1 else ''} would get a category.",
-                      "before": [f"{merchant} → no rule ({count} uncategorized)"], "after": [_line(merchant, category[1])],
-                      "fix": {"create": {merchant: category[0]}}, "teaches": teaches})
+                      "before": [f"{merchant}: no rule ({count} uncategorized)"], "after": [_line(merchant, category[1])],
+                      "fix": {"create": {merchant: category[0]}}, "teaches": teaches,
+                      "merchant": merchant, "category_id": category[0], "like": like})
     return found
+
+
+def _starts(key: str, prefix: str) -> bool:
+    return key == prefix or key.startswith(prefix + " ")
+
+
+def _merge_branches(found: list[dict[str, Any]], asked: list[str], context: dict[str, Any]) -> list[dict[str, Any]]:
+    """Answers for several merchants that start with the same distinctive word(s) and got the same category become one
+    rule on those words ("megamart thornhill", "megamart kingston" → "megamart"): rules match on leading words, so it
+    covers every branch, now and later. Kept separate when any answer or existing rule starting with those words has
+    another category, when a rule on them exists, or when the user rejected that merged rule before."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for item in found:
+        if item["kind"] == "ai_new_rule" and (prefix := _prefix(item["merchant"])):
+            groups.setdefault(prefix, []).append(item)
+    merged, absorbed = [], set()
+    for prefix, items in groups.items():
+        categories = {item["category_id"] for item in items}
+        if len(items) < 2 or len(categories) != 1 or prefix in context["rules"]:
+            continue
+        category_id = categories.pop()
+        if any(_starts(key, prefix) and rule["category_id"] != category_id for key, rule in context["rules"].items()):
+            continue
+        dedupe = f"{prefix}|{category_id}"
+        if dedupe in context["rejected"]:
+            continue
+        answered = [item["merchant"] for item in items]
+        others = sorted((key for key in context["uncategorized"] if _starts(key, prefix) and key not in answered),
+                        key=lambda key: (-context["uncategorized"][key], key))
+        def today(key: str) -> str:
+            n = context["uncategorized"][key]
+            note = "" if key in answered else ", the AI was unsure" if key in asked else ", not checked by the AI yet"
+            return f"{key}: no rule ({n} uncategorized{note})"
+        total = sum(context["uncategorized"][key] for key in answered + others)
+        name = items[0]["after"][0].split(" → ", 1)[1]
+        likes = sorted({item["like"] for item in items if item["like"]})
+        merged.append({"kind": "ai_new_rule", "dedupe_key": dedupe, "title": "One rule for several branches of a business",
+                       "detail": (f"Looks like the same business as your rule “{likes[0]}”. " if likes else "")
+                       + f"The AI gave {len(items)} merchants starting with “{prefix}” the category {name}. One rule covers them all, "
+                       f"and future branches: {total} uncategorized transaction{'s' if total != 1 else ''} would get a category.",
+                       "before": [today(key) for key in answered + others], "after": [_line(prefix, name)],
+                       "fix": {"create": {prefix: category_id}}, "merchants": answered,
+                       "teaches": {"kind": "prefix", "signature": dedupe, "pattern": f"{prefix} … → {name}", "prefix": prefix, "category_id": category_id}})
+        absorbed.update(id(item) for item in items)
+    return [item for item in found if id(item) not in absorbed] + merged
 
 
 def _align_suggestions(answer: Any, context: dict[str, Any], seen: set[str]) -> list[dict[str, Any]]:
@@ -262,8 +308,22 @@ def start_run(connection: sqlite3.Connection, database: str, scope_id: str, mode
     return {"run_id": run_id}
 
 
+def _undecided(connection: sqlite3.Connection, scope_id: str) -> set[str]:
+    """Merchants of new-rule suggestions still waiting for the user: a new run replaces those cards, so it asks again."""
+    merchants: set[str] = set()
+    for (payload_json,) in connection.execute("SELECT payload_json FROM ai_suggestions WHERE scope_id = ? AND status = 'pending' "
+                                              "AND kind = 'ai_new_rule'", (scope_id,)):
+        payload = json.loads(payload_json)
+        merchants.update(payload.get("merchants") or ([payload["merchant"]] if payload.get("merchant") else payload["fix"]["create"]))
+    return merchants
+
+
 def _next_merchants(connection: sqlite3.Connection, scope_id: str, uncategorized: Counter) -> list[str]:
-    """The most frequent uncategorized merchants not asked about before; once all were asked, start over."""
+    """The most frequent uncategorized merchants not asked about before; once all were asked, start over. Merchants
+    whose cards are still undecided are asked again."""
+    undecided = _undecided(connection, scope_id)
+    if undecided:
+        connection.executemany("DELETE FROM ai_asked WHERE scope_id = ? AND merchant_key = ?", [(scope_id, key) for key in undecided])
     asked = {row[0] for row in connection.execute("SELECT merchant_key FROM ai_asked WHERE scope_id = ?", (scope_id,))}
     fresh = [key for key, _ in uncategorized.most_common() if key not in asked]
     if not fresh and asked:
@@ -300,6 +360,7 @@ def _run(database: str, scope_id: str, run_id: str, model: str) -> None:
             connection.executemany("INSERT OR IGNORE INTO ai_asked(scope_id, merchant_key) VALUES (?,?)", [(scope_id, key) for key in batch])
             connection.execute("UPDATE ai_runs SET done_steps = done_steps + 1 WHERE id = ?", (run_id,))
             connection.commit()
+        found = _merge_branches(found, merchants, context)
         for batch in rule_batches:
             found += _align_suggestions(ask_model(model, _same_business_prompt(batch, context)), context, seen)
             connection.execute("UPDATE ai_runs SET done_steps = done_steps + 1 WHERE id = ?", (run_id,))
