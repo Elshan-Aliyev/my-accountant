@@ -58,7 +58,7 @@ class AiError(ValueError):
 
 def _post(path: str, body: dict[str, Any] | None, timeout: float) -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    request = urllib.request.Request(OLLAMA_URL + path,  # noqa: S310  (fixed loopback http URL) data=data, headers={"Content-Type": "application/json"},
+    request = urllib.request.Request(OLLAMA_URL + path, data=data, headers={"Content-Type": "application/json"},  # noqa: S310  (fixed loopback URL)
                                      method="POST" if data else "GET")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310  (fixed loopback http URL)

@@ -63,6 +63,37 @@ def test_the_model_is_only_ever_reached_on_this_computer():
     assert ai.OLLAMA_URL.startswith("http://127.0.0.1:")
 
 
+def test_a_question_is_posted_to_the_local_model_as_json(monkeypatch):
+    """The real request (the other tests replace ask_model): a POST with the prompt in a JSON body, no sampling."""
+    import io
+    import json
+    sent = {}
+
+    def urlopen(request, timeout):
+        sent.update(url=request.full_url, method=request.get_method(), body=json.loads(request.data), timeout=timeout,
+                    content_type=request.get_header("Content-type"))
+        return io.BytesIO(json.dumps({"response": '{"new_rules": []}'}).encode())
+
+    monkeypatch.setattr(ai.urllib.request, "urlopen", urlopen)
+    assert ai.ask_model("llama3.1:latest", "Which category?") == {"new_rules": []}
+    assert sent["url"] == "http://127.0.0.1:11434/api/generate" and sent["method"] == "POST" and sent["content_type"] == "application/json"
+    assert sent["body"]["prompt"] == "Which category?" and sent["body"]["model"] == "llama3.1:latest"
+    assert sent["body"]["format"] == "json" and sent["body"]["options"]["temperature"] == 0
+
+
+def test_models_are_listed_with_a_get(monkeypatch):
+    import io
+    import json
+    seen = {}
+
+    def urlopen(request, timeout):
+        seen.update(method=request.get_method(), data=request.data)
+        return io.BytesIO(json.dumps({"models": [{"name": "llama3.1:latest"}]}).encode())
+
+    monkeypatch.setattr(ai.urllib.request, "urlopen", urlopen)
+    assert ai.list_models() == ["llama3.1:latest"] and seen == {"method": "GET", "data": None}
+
+
 def test_models_are_listed_with_a_sensible_default(api, model):
     client, _, _ = api
     model["models"] = ["llama3.2:3b", "llama3.1:latest", "codellama:7b"]
