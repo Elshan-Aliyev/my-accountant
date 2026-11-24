@@ -5,7 +5,17 @@ the Windows installer in CI.
 
 ## Unreleased
 
-- Engineering: ruff lint; one command sets the version in every file, and a test fails if they disagree.
+- Fix: the AI check accepted two businesses that only share a town ("toronto hydro", "toronto pizza") as one.
+- Engineering:
+  - ruff lint, and the bugs it found;
+  - CI on every push (tests on Python 3.12 and 3.14, lint, type check, frontend build, the AI evaluation);
+  - a release workflow that builds the MSI from a tag;
+  - one command sets the version in every file;
+  - structured JSON logs that never carry financial content;
+  - a labelled evaluation set for the AI check;
+  - the API split into routers, and the report panels split out of `main.tsx`;
+  - `python tools/demo.py` runs the app in a browser on a synthetic ledger.
+- Python 3.12 is now the minimum (3.11 never actually worked).
 
 ## 0.4.9 — 2026-11-23
 

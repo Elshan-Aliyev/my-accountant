@@ -64,7 +64,7 @@ def seed(path: Path) -> None:
     migrate(connection, backup_dir=path.parent / "backups")
     connection.close()
 
-    rng = random.Random(42)  # the same ledger every time
+    rng = random.Random(42)  # noqa: S311  (the same made-up ledger every time; not security)
     db = sqlite3.connect(path)
     db.execute("PRAGMA foreign_keys = ON")
     categories = {}
@@ -113,7 +113,7 @@ def wait_for(url: str, token: str, seconds: float = 30) -> None:
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})  # noqa: S310  (loopback http)
             with urllib.request.urlopen(request, timeout=1):  # noqa: S310  (loopback http)
                 return
         except OSError:
