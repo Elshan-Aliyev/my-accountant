@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
+import time
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
-from accounting import ai_check
+from accounting import ai_check, observability
 from accounting.accounts import (
     AccountError,
     create_account,
@@ -108,6 +110,13 @@ def backup_directory(db_path: Path) -> Path:
     return db_path.parent / "backups"
 
 
+def log_directory(db_path: Path) -> Path:
+    """Where the backend's structured log goes (see accounting.observability)."""
+    if value := os.environ.get("ACCOUNTING_LOG_DIR"):
+        return Path(value).expanduser().resolve()
+    return db_path.parent / "logs"
+
+
 def evidence_directory(db_path: Path) -> Path:
     """Where verified copies of imported originals are kept: an app-owned folder beside the database."""
     if value := os.environ.get("ACCOUNTING_EVIDENCE_DIR"):
@@ -127,17 +136,26 @@ def require_local_token(authorization: str | None = Header(default=None)) -> Non
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db_path = database_path()
+    observability.configure(log_directory(db_path))
     instance_lock = acquire_instance_lock(db_path.with_name("backend.instance.lock"))
+    started = time.perf_counter()
     connection = connect(db_path)
     try:
         migrate(connection, backup_dir=backup_directory(db_path))
-        recover_interrupted_batches(connection)
-        ai_check.stop_interrupted_runs(connection)
+        recovered = recover_interrupted_batches(connection)
+        stopped = ai_check.stop_interrupted_runs(connection)
+        schema = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+    except Exception:
+        observability.failure("startup_failed")
+        raise
     finally:
         connection.close()
+    observability.event("backend_started", version=app.version, schema=schema, startup_ms=round((time.perf_counter() - started) * 1000),
+                        recovered=recovered, stopped_ai_runs=stopped)
     try:
         yield
     finally:
+        observability.event("backend_stopped")
         instance_lock.close()
 
 
@@ -145,6 +163,28 @@ app = FastAPI(
     title="Accounting Intelligence", version="0.4.9", lifespan=lifespan,
     dependencies=[Depends(require_local_token)], docs_url=None, redoc_url=None, openapi_url=None,
 )
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """One log line per request: route template, method, status, duration. Never the path's values or the query."""
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        observability.failure("request_failed", method=request.method, route=_route_template(request))
+        raise
+    elapsed = round((time.perf_counter() - started) * 1000, 1)
+    level = logging.WARNING if response.status_code >= 500 or elapsed > 2000 else logging.INFO
+    observability.event("request", level, method=request.method, route=_route_template(request), status=response.status_code, ms=elapsed)
+    return response
+
+
+def _route_template(request: Request) -> str:
+    route = request.scope.get("route")
+    return getattr(route, "path", None) or "(no route)"
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://tauri.localhost", "https://tauri.localhost"],
