@@ -26,7 +26,7 @@ import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, rul
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
-import { request, type BackendConfig } from "./api";
+import { devBackendConfig, request, type BackendConfig } from "./api";
 import { FirstUseTip, HelpTip } from "./HelpTip";
 import { CategorySummaryPanel, PeriodSummaryPanel } from "./ReportPanels";
 import type { ImportBatch, ImportFile, Overlap, RecordPage, Scope, SourceDocument, StagedRecord } from "./types";
@@ -222,14 +222,15 @@ function App() {
   }
 
   const refresh = useCallback(async () => {
-    if (!isTauri()) {
+    const devConfig = isTauri() ? null : devBackendConfig();
+    if (!isTauri() && !devConfig) {
       const message = "Open the Windows desktop app to connect to its managed local service.";
       setServiceOnline(false);
       setBackendConfig({ online: false, base_url: null, token: null, error: message });
       return;
     }
     try {
-      const config = await invoke<BackendConfig>("backend_config");
+      const config = devConfig ?? await invoke<BackendConfig>("backend_config");
       configRef.current = config;
       setBackendConfig(config);
       if (!config.online) throw new Error(config.error ?? "Local accounting service is unavailable.");

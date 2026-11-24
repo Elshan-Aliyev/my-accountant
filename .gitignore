@@ -25,3 +25,4 @@ src-tauri/gen/schemas/
 /statements/
 /acceptance-test-data/
 
+/.demo/

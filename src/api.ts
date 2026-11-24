@@ -29,3 +29,12 @@ export async function request<T>(config: BackendConfig, path: string, init?: Req
 
 /** A GET-style fetcher bound to the current backend config, for panels that load their own data. */
 export type FetchJson = <T>(path: string, init?: RequestInit) => Promise<T>;
+
+/** Development only (`python tools/demo.py`): a browser tab talks to a loopback backend given by the dev server.
+ * Production builds have no such path: Vite replaces import.meta.env.DEV with false and drops this branch. */
+export function devBackendConfig(): BackendConfig | null {
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | boolean | undefined> }).env;
+  if (!env?.DEV || typeof env.VITE_BACKEND_URL !== "string" || typeof env.VITE_BACKEND_TOKEN !== "string") return null;
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(env.VITE_BACKEND_URL)) return null;  // loopback only
+  return { online: true, base_url: env.VITE_BACKEND_URL, token: env.VITE_BACKEND_TOKEN, error: null };
+}
