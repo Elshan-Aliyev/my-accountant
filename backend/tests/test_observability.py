@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_staged_review import PERSONAL, TOKEN, api  # noqa: F401  (``api`` is a fixture)
 
+import accounting.api.workspace as workspace
 import accounting.main as main
 from accounting import observability
 
@@ -38,7 +39,7 @@ def test_an_unexpected_error_is_logged_by_type_and_stack_not_message(api, log_fi
     def broken(connection, scope_id):
         raise RuntimeError("could not read line: 2026-03-01 SECRET CORNER SHOP 12.50")
 
-    monkeypatch.setattr(main, "todo", broken)
+    monkeypatch.setattr(workspace, "todo", broken)
     with pytest.raises(RuntimeError):
         client.get(f"/scopes/{PERSONAL}/todo")
     assert "SECRET" not in log_file.read_text(encoding="utf-8")
