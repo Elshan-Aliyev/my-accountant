@@ -358,6 +358,21 @@ def test_rules_that_share_no_name_are_never_one_business(api, model):
     assert [s["before"] for s in body["suggestions"]] == [["megamart kingston → Groceries", "megamart thornhill → Home"]]
 
 
+def test_a_shared_town_at_the_start_is_not_one_business(api, model):
+    """"toronto hydro" and "toronto pizza" share only the town; "toronto hydro electric" is the same business."""
+    client, db_path, _ = api
+    utilities, dining = (category(client, PERSONAL, name).json()["id"] for name in ("Utilities", "Dining"))
+    add_rule(client, PERSONAL, "Toronto Hydro", utilities)
+    add_rule(client, PERSONAL, "Toronto Pizza", dining)
+    add_rule(client, PERSONAL, "Toronto Hydro Electric", dining)
+    model["answers"]["same_business"] = {"same_business": [
+        {"rules": ["toronto hydro", "toronto pizza"], "category": "Utilities"},           # a town only: dropped
+        {"rules": ["toronto hydro", "toronto hydro electric"], "category": "Utilities"},  # one name contains the other: kept
+    ]}
+    body = run(client)
+    assert [s["after"] for s in body["suggestions"]] == [["toronto hydro → Utilities", "toronto hydro electric → Utilities"]]
+
+
 def test_bank_wording_is_never_sent_to_the_model_as_a_merchant(api, model):
     client, db_path, _ = api
     category(client, PERSONAL, "Home")

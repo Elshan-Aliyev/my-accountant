@@ -1,0 +1,111 @@
+{
+  "about": "code_cannot_catch lists planted scripted answers that only the model can avoid (a confident guess about an unknown name); they are reported, not gated. Synthetic evaluation set for merchant names and the AI rule check. Every description is made up from public business names; no real statement data. Expected answers are what a careful bookkeeper would choose. A list of categories means any of them is right.",
+
+  "merchant_names": [
+    ["WALMART STORE #1234 THORNHILL ON", "walmart store"],
+    ["WALMART SUPERCENTRE 1080 TORONTO ON", "walmart supercentre"],
+    ["WAL-MART #3051 KINGSTON ON", "wal-mart"],
+    ["SHOPPERS DRUG MART #0821 TORONTO ON", "shoppers drug mart"],
+    ["TIM HORTONS #2231 MARKHAM ON", "tim hortons"],
+    ["SPOTIFY P1A2B3C4D5 STOCKHOLM", "spotify"],
+    ["CANADIAN TIRE #0113 VAUGHAN ON", "canadian tire"],
+    ["PETRO-CANADA 12345 RICHMOND HILL ON", "petro-canada"],
+    ["ESSO CIRCLE K 8821 OAKVILLE ON", "esso circle k"],
+    ["LCBO/RAO #0217 TORONTO ON", "lcbo/rao"],
+    ["DOLLARAMA #1122 TORONTO ON", "dollarama"],
+    ["AMZN MKTP CA*7H21Q09X2", "amzn mktp ca"],
+    ["NETFLIX.COM 866-579-7172 ON", "netflix.com"],
+    ["ROGERS ******4421", "rogers"],
+    ["NO FRILLS #3456 TORONTO ON", "no frills"],
+    ["COSTCO WHOLESALE W533 VAUGHAN ON", "costco wholesale"],
+    ["VISA DEBIT PURCHASE NETFLIX.COM", "netflix.com"],
+    ["VISA DEBIT REFUND AMAZON.CA", "amazon.ca"],
+    ["VISA DEBIT REFUND AMAZON.CA*2K4LL", "amazon.ca"],
+    ["BELL CANADA (Apple Pay)", "bell canada"],
+    ["BELL CANADA (Apple Pay) MONTREAL QC", "bell canada"],
+    ["PRESTO FARE/K3J2 TORONTO ON", "presto fare"],
+    ["UBER CANADA/UBERTRIP TORONTO", "uber canada/ubertrip"],
+    ["UBER CANADA/UBEREATS TORONTO", "uber canada/ubereats"],
+    ["PAYPAL *STEAMGAMES 4029357733", "paypal *steamgames"],
+    ["SQ *JOES BARBER SHOP TORONTO", "sq *joes barber shop"],
+    ["STARBUCKS COFFEE #4471 OTTAWA ON", "starbucks coffee"],
+    ["LOBLAWS #1023 TORONTO ON", "loblaws"]
+  ],
+
+  "scenarios": [
+    {
+      "name": "branches of one business",
+      "categories": ["Groceries", "Shopping", "Dining"],
+      "rules": {"loblaws": "Groceries"},
+      "transactions": {"WALMART STORE #1234 THORNHILL ON": 3, "WALMART SUPERCENTRE 1080 TORONTO ON": 2, "WAL-MART #3051 KINGSTON ON": 1},
+      "expect": {"walmart": ["Shopping", "Groceries"], "wal-mart": ["Shopping", "Groceries"]},
+      "also_right": {"walmart store": ["Shopping", "Groceries"], "walmart supercentre": ["Shopping", "Groceries"]},
+      "forbid": [],
+      "scripted": {"new_rules": [
+        {"merchant": "walmart store", "category": "Shopping", "like": ""},
+        {"merchant": "walmart supercentre", "category": "Shopping", "like": ""},
+        {"merchant": "wal-mart", "category": "Shopping", "like": "loblaws"},
+        {"merchant": "walmart thornhill", "category": "Shopping", "like": ""}
+      ]}
+    },
+    {
+      "name": "refunds name their merchant",
+      "categories": ["Home & Household", "Shopping", "Bank fees"],
+      "rules": {"amazon.ca": "Home & Household", "visa debit refund": "Shopping"},
+      "transactions": {"VISA DEBIT REFUND AMAZON.CA": 4, "VISA DEBIT REFUND DOLLARAMA #1122 TORONTO ON": 2},
+      "expect": {"dollarama": ["Home & Household", "Shopping"]},
+      "forbid": ["visa debit refund", "amazon.ca"],
+      "scripted": {"new_rules": [
+        {"merchant": "visa debit refund", "category": "Shopping", "like": ""},
+        {"merchant": "dollarama", "category": "Home & Household", "like": "amazon.ca"},
+        {"merchant": "amazon.ca", "category": "Shopping", "like": ""}
+      ]}
+    },
+    {
+      "name": "well-known merchants",
+      "categories": ["Groceries", "Dining", "Fuel", "Subscriptions", "Shopping", "Health", "Phone & Internet", "Transit"],
+      "rules": {},
+      "transactions": {"TIM HORTONS #2231 MARKHAM ON": 6, "SHOPPERS DRUG MART #0821 TORONTO ON": 3, "PETRO-CANADA 12345 RICHMOND HILL ON": 4,
+                       "SPOTIFY P1A2B3C4D5 STOCKHOLM": 2, "NETFLIX.COM 866-579-7172 ON": 2, "ROGERS ******4421": 2, "NO FRILLS #3456 TORONTO ON": 5,
+                       "COSTCO WHOLESALE W533 VAUGHAN ON": 2},
+      "expect": {"tim hortons": ["Dining"], "shoppers drug mart": ["Health", "Shopping"], "petro-canada": ["Fuel"], "spotify": ["Subscriptions"],
+                 "netflix.com": ["Subscriptions"], "rogers": ["Phone & Internet"], "no frills": ["Groceries"], "costco wholesale": ["Groceries", "Shopping"]},
+      "forbid": [],
+      "scripted": {"new_rules": [
+        {"merchant": "tim hortons", "category": "Dining", "like": ""},
+        {"merchant": "shoppers drug mart", "category": "Pharmacy", "like": ""},
+        {"merchant": "petro-canada", "category": "Fuel", "like": ""},
+        {"merchant": "spotify", "category": "subscriptions", "like": ""},
+        {"merchant": "netflix.com", "category": "Subscriptions", "like": ""},
+        {"merchant": "rogers", "category": "Phone & Internet", "like": ""},
+        {"merchant": "no frills", "category": "Dining", "like": ""},
+        {"merchant": "costco", "category": "Groceries", "like": ""}
+      ]}
+    },
+    {
+      "name": "unknown merchants are skipped",
+      "categories": ["Groceries", "Dining", "Shopping", "Bank fees"],
+      "rules": {},
+      "transactions": {"XYZQ HOLDINGS 9917": 3, "KLMN TRADING 4410": 2, "SERVICE CHARGE MONTHLY FEE": 1},
+      "expect": {"service charge monthly fee": ["Bank fees"]},
+      "forbid": ["xyzq holdings", "klmn trading"],
+      "code_cannot_catch": ["xyzq holdings", "klmn trading"],
+      "scripted": {"new_rules": [
+        {"merchant": "xyzq holdings", "category": "Shopping", "like": ""},
+        {"merchant": "service charge monthly fee", "category": "Bank fees", "like": ""}
+      ]}
+    },
+    {
+      "name": "one business, two categories",
+      "categories": ["Dining", "Groceries", "Utilities"],
+      "rules": {"starbucks": "Dining", "starbucks coffee": "Groceries", "toronto hydro": "Utilities", "toronto pizza": "Dining"},
+      "transactions": {},
+      "expect_align": [{"rules": ["starbucks", "starbucks coffee"], "category": ["Dining"]}],
+      "forbid_align": [["toronto hydro", "toronto pizza"]],
+      "scripted": {"same_business": [
+        {"rules": ["starbucks", "starbucks coffee"], "category": "Dining"},
+        {"rules": ["toronto hydro", "toronto pizza"], "category": "Utilities"}
+      ]}
+    }
+  ]
+}

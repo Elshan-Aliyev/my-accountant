@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -122,10 +123,30 @@ def _name_form(key: str) -> str:
     return letters[:1] + "".join(ch for ch in letters[1:] if ch not in "aeiouy")
 
 
+# Canadian places that start merchant names without being the business ("toronto hydro", "toronto pizza").
+_PLACES = {
+    "toronto", "montreal", "vancouver", "calgary", "edmonton", "ottawa", "winnipeg", "quebec", "hamilton", "kitchener", "london",
+    "victoria", "halifax", "oshawa", "windsor", "saskatoon", "regina", "sherbrooke", "barrie", "kelowna", "abbotsford", "kingston",
+    "guelph", "moncton", "brantford", "thunder", "peterborough", "lethbridge", "nanaimo", "kamloops", "belleville", "sarnia",
+    "fredericton", "chilliwack", "charlottetown", "mississauga", "brampton", "markham", "vaughan", "oakville", "burlington",
+    "richmond", "surrey", "burnaby", "laval", "gatineau", "longueuil", "thornhill", "scarborough", "etobicoke", "york", "newmarket",
+    "aurora", "pickering", "ajax", "whitby", "milton", "waterloo", "cambridge", "niagara", "welland", "cornwall", "timmins", "sudbury",
+    "orillia", "stratford", "woodstock", "collingwood", "whitehorse", "yellowknife", "iqaluit", "north", "south", "east", "west",
+    "downtown", "canada", "ontario", "alberta",
+}
+
+
 def _same_name(a: str, b: str) -> bool:
-    """Whether two merchant names can be one business: they start with the same name (first word), written alike."""
+    """Whether two merchant names can be one business: they start with the same name (first word), written alike.
+    When that first word is a place, sharing it says nothing: then one name's words must contain the other's."""
     form_a, form_b = _name_form(a), _name_form(b)
-    return len(form_a) >= 3 and form_a == form_b
+    if len(form_a) < 3 or form_a != form_b:
+        return False
+    words_a, words_b = a.split(" "), b.split(" ")
+    if words_a[0] not in _PLACES and words_b[0] not in _PLACES:
+        return True
+    rest_a, rest_b = set(words_a[1:]), set(words_b[1:])
+    return bool(rest_a and rest_b) and (rest_a <= rest_b or rest_b <= rest_a)
 
 
 def _context(connection: sqlite3.Connection, scope_id: str) -> dict[str, Any]:
@@ -360,9 +381,11 @@ def _comparable_rules(rules: dict[str, dict[str, Any]]) -> list[str]:
 
 
 def _run(database: str, scope_id: str, run_id: str, model: str) -> None:
+    from accounting import observability
     from accounting.db import connect
 
     connection = connect(database)
+    started = time.perf_counter()
     try:
         context = _context(connection, scope_id)
         merchants = _next_merchants(connection, scope_id, context["uncategorized"])
@@ -391,7 +414,10 @@ def _run(database: str, scope_id: str, run_id: str, model: str) -> None:
                            "WHERE id = ?", (len(found), run_id))
         _audit(connection, "ai_check_run", "accounting_scope", scope_id, {"scope_id": scope_id, "model": model, "suggestions": len(found)})
         connection.commit()
+        observability.event("ai_check_done", model=model, merchants=len(merchants), rule_batches=len(rule_batches),
+                            suggestions=len(found), seconds=round(time.perf_counter() - started, 1))
     except Exception as exc:  # noqa: BLE001 - any failure ends the run with a message
+        observability.failure("ai_check_failed", model=model, seconds=round(time.perf_counter() - started, 1))
         connection.rollback()
         message = str(exc) if isinstance(exc, AiError) else "The AI check stopped unexpectedly."
         connection.execute("UPDATE ai_runs SET status = 'failed', error = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
