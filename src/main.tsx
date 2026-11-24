@@ -4,21 +4,20 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
 import { confirmAction } from "./confirm";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
-import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, errorDetailMessage, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
+import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
 import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./settings";
 import { entryDetail, filterEntries, merchantListSummary, type MerchantEntry, type MerchantListState } from "./merchantList";
-import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, parserWarningText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewedRecord, type ReviewForm, type ValidationResult } from "./staging";
+import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, parserWarningText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
 import packageJson from "../package.json";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
-import { PERIOD_COLUMNS, periodLabel, periodSummaryPath, type Period, type PeriodRange, type PeriodSummary } from "./reports";
-import { SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, rangeLabel, rangeProblem, summaryPath, summaryCategoryLabel, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type SummaryLoader, type SummaryView } from "./reports";
+import { rangeProblem, type DateRange } from "./reports";
 import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, formatSignedMinor, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { ChartsPanel } from "./ChartsPanel";
 import type { YearComparison } from "./charts";
 import { aiCheckPath, isRunning, learnedText, progressText, type AiModels, type AiState } from "./aiCheck";
 import { appliedText, applyConfirmText, checkPath, findingsSummary, tidyPath, type RuleFinding } from "./ruleCheck";
-import { HELP, TIPS_KEY, markSeen, parseSeen, serializeSeen, type HelpId } from "./help";
+import { TIPS_KEY, markSeen, parseSeen, serializeSeen } from "./help";
 import { gettingStartedSteps, todoItems, todoPath, type Todo, type TodoItem } from "./todo";
 import { dismissPath, dismissUntickedText, duplicatesPath, initialTicks, removeConfirmText, removePath, removeProblem, removedResultText, summaryText, tickExtras, untickedGroups, type DuplicateGroup, type DuplicateResult } from "./duplicates";
 import { asPostedText, categorySource, editBody, editDraft as transactionDraft, editPath, useLabel, type EditBody, type EditDraft } from "./transactionEdit";
@@ -27,134 +26,16 @@ import { applyCategoryChange, categoryLabel, exceptionText, rememberDefault, rul
 import { TAX_TREATMENTS, applyTaxCategoryChange, taxCategoryBody, taxSummary, type TaxCategory, type TaxTreatment } from "./tax";
 import { canStartImport, describePreview, previewProblem, scanRequestBody, type ImportPreview } from "./importPreview";
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
+import { request, type BackendConfig } from "./api";
+import { FirstUseTip, HelpTip } from "./HelpTip";
+import { CategorySummaryPanel, PeriodSummaryPanel } from "./ReportPanels";
+import type { ImportBatch, ImportFile, Overlap, RecordPage, Scope, SourceDocument, StagedRecord } from "./types";
 import "./styles.css";
-
-type Scope = { id: string; name: string; scope_type: "personal" | "business" };
-type BackendConfig = { online: boolean; base_url: string | null; token: string | null; error: string | null };
-type ImportFile = {
-  id: string;
-  relative_path: string;
-  detected_format: string | null;
-  status: string;
-  error_code: string | null;
-  error_message: string | null;
-  record_count: number;
-  sha256: string | null;
-};
-type ImportBatch = {
-  id: string;
-  scope_id: string;
-  selected_folder: string;
-  status: string;
-  created_at: string;
-  completed_at: string | null;
-  scope_name?: string;
-  file_count: number;
-  record_count: number;
-  overlap_candidate_count?: number;
-  /** History list only: files of this import that had already been imported. */
-  duplicate_count?: number;
-  counts: Record<string, number>;
-  retryable_file_count?: number;
-  files?: ImportFile[];
-};
-type StagedRecord = ReviewedRecord & {
-  batch_file_id: string;
-  document_id: string;
-  file_name: string;
-  sha256: string;
-  source_locator: string;
-  extracted_text: string;
-  raw_source_values: unknown;
-  extraction_method: string;
-  /** The account number printed on the row's statement, if the importer found one. */
-  account_identifier: string | null;
-  review_reasons: string[];
-  needs_review: boolean;
-  /** How the importer read this row (inferred date order, statement layout and reconciliation, unread pages). */
-  interpretation_notes?: string[];
-  source_status: "available" | "missing" | "changed" | "unavailable";
-};
-type RecordPage = { page: number; page_size: number; total: number; items: StagedRecord[] };
-type Overlap = {
-  candidate_id: string;
-  match_reason: string;
-  record_id: string;
-  record_locator: string;
-  record_file_name: string;
-  other_record_id: string;
-  other_locator: string;
-  other_file_name: string;
-};
-type SourceDocument = {
-  batch_file_id: string;
-  relative_path: string;
-  file_status: string;
-  record_count: number;
-  document_id: string | null;
-  file_name: string | null;
-  account_identifier: string | null;
-  sha256: string | null;
-  detected_format: string | null;
-};
 
 const ask = (message: string) => confirmAction(message, { inDesktop: isTauri, native: nativeConfirm, browser: (text) => window.confirm(text) });
 
-/** A "?" next to a complex control: click it to read what the control does; click again, elsewhere or Esc to close. */
-function HelpTip({ id }: { id: HelpId }) {
-  const [open, setOpen] = useState(false);
-  const entry = HELP[id];
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: Event) => { if (!(event instanceof KeyboardEvent) || event.key === "Escape") setOpen(false); };
-    const timer = window.setTimeout(() => document.addEventListener("click", close), 0);
-    document.addEventListener("keydown", close);
-    return () => { window.clearTimeout(timer); document.removeEventListener("click", close); document.removeEventListener("keydown", close); };
-  }, [open]);
-  return (
-    <span className="help-tip">
-      <button type="button" className="help-button" aria-label={`Help: ${entry.title}`} aria-expanded={open} onClick={(event) => { event.stopPropagation(); setOpen(!open); }}>?</button>
-      {open && <span className="help-bubble" role="tooltip" onClick={(event) => event.stopPropagation()}><strong>{entry.title}</strong>{entry.text}</span>}
-    </span>
-  );
-}
-
-/** A first-use tip: shown beside a feature until it is used once or the tip is dismissed. */
-function FirstUseTip({ id, seen, onSeen }: { id: HelpId; seen: ReadonlySet<string>; onSeen: (id: string) => void }) {
-  if (seen.has(id)) return null;
-  return (
-    <div className="first-use-tip" role="note">
-      <span className="tip-badge">New</span>
-      <span><strong>{HELP[id].title}.</strong> {HELP[id].text}</span>
-      <button type="button" className="subtle-button" onClick={() => onSeen(id)}>Got it</button>
-    </div>
-  );
-}
-
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? "Selected folder";
-}
-
-async function request<T>(config: BackendConfig, path: string, init?: RequestInit, invalidMessage?: string): Promise<T> {
-  if (!config.online || !config.base_url || !config.token) throw new Error(config.error ?? "Local accounting service is unavailable.");
-  const response = await fetch(`${config.base_url}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.token}`, ...init?.headers },
-  });
-  if (!response.ok) {
-    let message = `Request failed (${response.status})`;
-    let detail: unknown;
-    try {
-      const body = await response.json();
-      detail = body.detail;
-      message = errorDetailMessage(detail, response.status, invalidMessage);
-    } catch {
-      // Keep the transport message when the response has no JSON body.
-    }
-    // The structured detail stays on the error so a refusal can list the rows it names.
-    throw Object.assign(new Error(message), { detail });
-  }
-  return response.json() as Promise<T>;
 }
 
 function App() {
@@ -256,9 +137,10 @@ function App() {
   const [aiModel, setAiModel] = useState("");
   const [aiState, setAiState] = useState<AiState | null>(null);
   const [aiTicks, setAiTicks] = useState<Set<string>>(new Set());
-  // Charts & trends reload whenever the ledger changes (the same moments the summaries reload).
-  const [chartsKey, setChartsKey] = useState(0);
+  // Bumped whenever the ledger changes: the report panels and Charts & trends reload on it.
+  const [ledgerVersion, setLedgerVersion] = useState(0);
   const fetchComparison = useCallback((path: string) => request<YearComparison>(configRef.current, path), []);
+  const fetchJson = useCallback(<T,>(path: string, init?: RequestInit) => request<T>(configRef.current, path, init), []);
   // What is waiting in the selected scope (the To do list), and the first-use tips already seen on this computer.
   const [todoView, setTodoView] = useState<{ scopeId: string; data: Todo | null; error: string }>({ scopeId: "", data: null, error: "" });
   const [tipsSeen, setTipsSeen] = useState<Set<string>>(() => {
@@ -271,26 +153,6 @@ function App() {
     }
     return next;
   }), []);
-  const [summaryView, setSummaryView] = useState<SummaryView>({ scopeId: "", range: { from: "", to: "" }, data: null, loading: false, error: "" });
-  const [summaryRange, setSummaryRange] = useState<DateRange>({ from: "", to: "" });
-  const summaryLoader = useRef<SummaryLoader | null>(null);
-  if (!summaryLoader.current) {
-    // Read-only: GET requests only. Late answers for another scope or an older range are dropped.
-    summaryLoader.current = createSummaryLoader(
-      (scope, range, signal) => request<CategorySummary>(configRef.current, summaryPath(scope, range), { signal }),
-      setSummaryView,
-    );
-  }
-  const [periodView, setPeriodView] = useState<SummaryView<PeriodSummary, PeriodRange>>({ scopeId: "", range: { from: "", to: "", period: "month" }, data: null, loading: false, error: "" });
-  const [periodRange, setPeriodRange] = useState<PeriodRange>({ from: "", to: "", period: "month" });
-  const periodLoader = useRef<SummaryLoader<PeriodRange> | null>(null);
-  if (!periodLoader.current) {
-    // Read-only: GET requests only. Late answers for another scope, range or grouping are dropped.
-    periodLoader.current = createSummaryLoader<PeriodSummary, PeriodRange>(
-      (scope, range, signal) => request<PeriodSummary>(configRef.current, periodSummaryPath(scope, range), { signal }),
-      setPeriodView, { from: "", to: "", period: "month" },
-    );
-  }
   const [exportRange, setExportRange] = useState<DateRange>({ from: "", to: "" });
   const [exportPreview, setExportPreview] = useState<{ key: string; data: ExportPreview | null; error: string }>({ key: "", data: null, error: "" });
   const [exportChosenCurrency, setExportChosenCurrency] = useState("");
@@ -430,10 +292,6 @@ function App() {
       setLedgerCategory("");
       setLedgerMessage("");
       void registerLoader.current?.switchScope(scopeId);
-      setSummaryRange({ from: "", to: "" });
-      void summaryLoader.current?.switchScope(scopeId);
-      setPeriodRange({ from: "", to: "", period: "month" });
-      void periodLoader.current?.switchScope(scopeId);
       setTransferMessage("");
       void transferLoader.current?.switchScope(scopeId);
       setExportRange({ from: "", to: "" });
@@ -828,8 +686,7 @@ function App() {
     } finally {
       setTransferBusy(false);
       void transferLoader.current?.reload();
-      void summaryLoader.current?.reload();
-      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
+      setLedgerVersion((version) => version + 1);
     }
   };
 
@@ -920,8 +777,7 @@ function App() {
       if (!resultIsShown(result, shown.current.scope, shown.current.batch)) return;
       if (await loadBatchPanel(batch, recordPageNumber, reviewFilter, backendConfig, true)) setPostingMessage(summarizePosting(result));
       void registerLoader.current?.reload();
-      void summaryLoader.current?.reload();
-      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
+      setLedgerVersion((version) => version + 1);
       void transferLoader.current?.reload();
     } catch (reason) {
       if (!isShown()) return;
@@ -1464,8 +1320,7 @@ function App() {
       if (editingTx?.id === id && !("flagged" in body) && !("use_type" in body)) setEditingTx(null);
       void registerLoader.current?.reload();
       if ("amount_minor" in body || "direction" in body || "transaction_date" in body) {
-        void summaryLoader.current?.reload();
-        void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
+        setLedgerVersion((version) => version + 1);
       }
     } catch (reason) {
       setLedgerMessage(`Nothing was changed: ${reason instanceof Error ? reason.message : "request failed"}`);
@@ -1499,8 +1354,7 @@ function App() {
       setLedgerMessage(done);
       setLedgerSelection(new Set());
       void registerLoader.current?.reload();
-      void summaryLoader.current?.reload();
-      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
+      setLedgerVersion((version) => version + 1);
     } catch (reason) {
       setLedgerMessage(`Nothing was changed: ${reason instanceof Error ? reason.message : "request failed"}`);
       return;
@@ -1612,8 +1466,7 @@ function App() {
       setLedgerApplyAll(false);
       setLedgerSelection(new Set());
       void registerLoader.current?.reload();
-      void summaryLoader.current?.reload();
-      void periodLoader.current?.reload(); setChartsKey((key) => key + 1);
+      setLedgerVersion((version) => version + 1);
       if (result.rules_saved) void rulesLoader.current?.load();
     } catch (reason) {
       // Nothing was saved (a save is all or nothing); the unsaved changes stay so they can be fixed and saved again.
@@ -1622,17 +1475,11 @@ function App() {
       setLedgerBusy(false);
     }
   };
-  const visibleSummary = summaryView.scopeId === scopeId ? summaryView : { scopeId, range: { from: "", to: "" }, data: null, loading: true, error: "" };
-  const summaryRangeProblem = rangeProblem(summaryRange);
   const exportRangeProblem = rangeProblem(exportRange);
-  const visiblePeriod: SummaryView<PeriodSummary, PeriodRange> = periodView.scopeId === scopeId ? periodView : { scopeId, range: { from: "", to: "", period: "month" }, data: null, loading: true, error: "" };
-  const periodRangeProblem = rangeProblem(periodRange);
-  const periodMessage = serviceOnline ? summaryStatus(visiblePeriod) : "Connect to the local service to see the period summary.";
   const visibleExportPreview = exportPreview.key === exportKey ? exportPreview.data : null;
 
   const visibleTransfers = transferView.scopeId === scopeId ? transferView : { scopeId, data: null, loading: true, error: "" };
   const transferStatusText = serviceOnline ? transfersStatus(visibleTransfers) : "Connect to the local service to see transfers.";
-  const summaryMessage = serviceOnline ? summaryStatus(visibleSummary) : "Connect to the local service to see the summary.";
   const appVersion = `v${packageJson.version}`;
 
   return (
@@ -2496,82 +2343,12 @@ function App() {
             ))}
           </section>
 
-          <ChartsPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={chartsKey}
+          <ChartsPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion}
             fetchComparison={fetchComparison} help={<HelpTip id="charts" />} />
 
-          <section className="register-section" id="category-summary">
-            <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Category summary</h2></div>
-              <button className="subtle-button" onClick={() => void summaryLoader.current?.reload()} disabled={!serviceOnline || visibleSummary.loading}>Refresh <span>↻</span></button>
-            </div>
-            <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers you have confirmed are shown on their own row; transfers that are unconfirmed, or to accounts you have not registered, stay in the category rows, so these remain cash-flow totals, not income or expenses. Nothing here decides whether HST is recoverable.</p>
-            <div className="summary-filter">
-              <label>From<input type="date" aria-label="Summary from date" value={summaryRange.from} onChange={(e) => setSummaryRange({ ...summaryRange, from: e.target.value })} /></label>
-              <label>To<input type="date" aria-label="Summary to date" value={summaryRange.to} onChange={(e) => setSummaryRange({ ...summaryRange, to: e.target.value })} /></label>
-              <button className="primary-button" onClick={() => void summaryLoader.current?.show(summaryRange)} disabled={!serviceOnline || visibleSummary.loading || !!summaryRangeProblem}>Show summary</button>
-              <button className="subtle-button" onClick={() => { setSummaryRange({ from: "", to: "" }); void summaryLoader.current?.show({ from: "", to: "" }); }} disabled={!serviceOnline || visibleSummary.loading}>All dates</button>
-            </div>
-            {summaryRangeProblem && <div className="detail-empty register-error">{summaryRangeProblem}</div>}
-            {summaryMessage && <div className={`detail-empty ${visibleSummary.error ? "register-error" : ""}`}>{summaryMessage}</div>}
-            {!!visibleSummary.data?.transaction_count && (
-              <div className="summary-meta">{`Showing ${rangeLabel(visibleSummary.data)} · ${visibleSummary.data.transaction_count} posted transactions${visibleSummary.data.amount_unknown_count ? ` · ${visibleSummary.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
-            )}
-            {!!visibleSummary.data && !!candidateNotice(visibleSummary.data) && <div className="detail-empty summary-notice">{candidateNotice(visibleSummary.data)}</div>}
-            {visibleSummary.data?.currencies.map((group) => (
-              <div className="register-scroll summary-block" role="region" aria-label={`Category summary ${group.currency}`} tabIndex={0} key={group.currency}>
-                <table className="register-table summary-table">
-                  <caption>{group.currency}</caption>
-                  <thead><tr>{SUMMARY_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
-                  <tbody>
-                    {group.categories.map((category) => (
-                      <tr key={category.category_id ?? "uncategorized"}>{toSummaryRow(category, group.currency, summaryCategoryLabel(category)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                    ))}
-                    {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
-                    <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                  </tbody>
-                </table>
-              </div>
-            ))}
-          </section>
+          <CategorySummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />
 
-          <section className="register-section" id="period-summary">
-            <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REPORT</span><h2>Period summary</h2></div>
-              <button className="subtle-button" onClick={() => void periodLoader.current?.reload()} disabled={!serviceOnline || visiblePeriod.loading}>Refresh <span>↻</span></button>
-            </div>
-            <p className="accounts-intro">The Category summary's figures by calendar month or year of the transaction date. Confirmed transfers are shown on their own row, and HST totals include only transactions whose tax is known. Unconfirmed transfers stay in their periods, so these remain cash-flow totals, not income or expenses. Months or years with no posted transactions are not listed.</p>
-            <div className="summary-filter">
-              <label>Group by<select aria-label="Group by" value={periodRange.period} onChange={(e) => setPeriodRange({ ...periodRange, period: e.target.value as Period })}>
-                <option value="month">Month</option>
-                <option value="year">Year</option>
-              </select></label>
-              <label>From<input type="date" aria-label="Period from date" value={periodRange.from} onChange={(e) => setPeriodRange({ ...periodRange, from: e.target.value })} /></label>
-              <label>To<input type="date" aria-label="Period to date" value={periodRange.to} onChange={(e) => setPeriodRange({ ...periodRange, to: e.target.value })} /></label>
-              <button className="primary-button" onClick={() => void periodLoader.current?.show(periodRange)} disabled={!serviceOnline || visiblePeriod.loading || !!periodRangeProblem}>Show periods</button>
-              <button className="subtle-button" aria-label="Period summary: all dates" onClick={() => { const all = { ...periodRange, from: "", to: "" }; setPeriodRange(all); void periodLoader.current?.show(all); }} disabled={!serviceOnline || visiblePeriod.loading}>All dates</button>
-            </div>
-            {periodRangeProblem && <div className="detail-empty register-error">{periodRangeProblem}</div>}
-            {periodMessage && <div className={`detail-empty ${visiblePeriod.error ? "register-error" : ""}`}>{periodMessage}</div>}
-            {!!visiblePeriod.data?.transaction_count && (
-              <div className="summary-meta">{`Showing ${visiblePeriod.data.period === "year" ? "years" : "months"} · ${rangeLabel(visiblePeriod.data)} · ${visiblePeriod.data.transaction_count} posted transactions${visiblePeriod.data.amount_unknown_count ? ` · ${visiblePeriod.data.amount_unknown_count} without a recorded amount (not included in totals)` : ""}`}</div>
-            )}
-            {!!visiblePeriod.data && !!candidateNotice(visiblePeriod.data, "period rows") && <div className="detail-empty summary-notice">{candidateNotice(visiblePeriod.data, "period rows")}</div>}
-            {visiblePeriod.data?.currencies.map((group) => (
-              <div className="register-scroll summary-block" role="region" aria-label={`Period summary ${group.currency}`} tabIndex={0} key={group.currency}>
-                <table className="register-table summary-table">
-                  <caption>{group.currency}</caption>
-                  <thead><tr>{PERIOD_COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
-                  <tbody>
-                    {group.periods.map((row) => (
-                      <tr key={row.period ?? "no-date"}>{toSummaryRow(row, group.currency, periodLabel(row.period)).map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                    ))}
-                    {group.transfers && <tr className="summary-transfers">{toSummaryRow(group.transfers, group.currency, "Confirmed transfers").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>}
-                    <tr className="summary-total">{toSummaryRow(group.totals, group.currency, "Total").map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</tr>
-                  </tbody>
-                </table>
-              </div>
-            ))}
-          </section>
+          <PeriodSummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />
 
           <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>
         </>}
