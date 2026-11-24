@@ -2,10 +2,17 @@ import sqlite3
 import uuid
 
 import pytest
-
 from test_posting import assign_all, post, ready_batch  # noqa: F401
 from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
-    BUSINESS, CLEAN, HEADER, PERSONAL, account, api, import_csv, records, review,
+    BUSINESS,
+    CLEAN,
+    HEADER,
+    PERSONAL,
+    account,
+    api,
+    import_csv,
+    records,
+    review,
 )
 
 COLUMNS = ["Date", "Payment Source", "Description", "Expense Category", "Tax category", "Withdrawal (HST)",

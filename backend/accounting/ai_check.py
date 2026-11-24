@@ -58,10 +58,10 @@ class AiError(ValueError):
 
 def _post(path: str, body: dict[str, Any] | None, timeout: float) -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    request = urllib.request.Request(OLLAMA_URL + path, data=data, headers={"Content-Type": "application/json"},
+    request = urllib.request.Request(OLLAMA_URL + path,  # noqa: S310  (fixed loopback http URL) data=data, headers={"Content-Type": "application/json"},
                                      method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed local URL
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310  (fixed loopback http URL)
             return json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise AiError(UNAVAILABLE, 503) from exc
@@ -259,7 +259,7 @@ def _merge_branches(found: list[dict[str, Any]], asked: list[str], context: dict
         answered = [item["merchant"] for item in items]
         others = sorted((key for key in context["uncategorized"] if _starts(key, prefix) and key not in answered),
                         key=lambda key: (-context["uncategorized"][key], key))
-        def today(key: str) -> str:
+        def today(key: str, answered: list[str] = answered) -> str:
             n = context["uncategorized"][key]
             note = "" if key in answered else ", the AI was unsure" if key in asked else ", not checked by the AI yet"
             return f"{key}: no rule ({n} uncategorized{note})"

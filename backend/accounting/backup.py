@@ -10,7 +10,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +42,7 @@ def _sha256(path: Path) -> str:
 
 
 def _backup_name(source: Path, label: str) -> str:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     return f"{source.stem}-{label}-{stamp}.sqlite3"
 
 
@@ -143,7 +143,7 @@ def create_verified_backup(connection: sqlite3.Connection, backup_dir: Path, lab
             "kind": "database_only",
             "includes_evidence": False,
             "label": label,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
             "source_path": str(source),
             "source_size": source.stat().st_size,
             "source_sha256": source_hash,

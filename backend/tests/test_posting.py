@@ -6,13 +6,24 @@ import threading
 import uuid
 
 import pytest
+from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
+    BUSINESS,
+    CLEAN,
+    HEADER,
+    NOT_FOUND,
+    PERSONAL,
+    account,
+    api,
+    codes,
+    import_csv,
+    records,
+    review,
+    validation,
+)
 
 from accounting.db import connect
 from accounting.evidence import EvidenceError, verify_evidence
 from accounting.posting import post_batch
-from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
-    BUSINESS, CLEAN, HEADER, NOT_FOUND, PERSONAL, account, api, codes, import_csv, records, review, validation,
-)
 
 LEDGER_TABLES = ("transactions", "import_record_reviews", "import_batch_postings", "import_records")
 

@@ -92,7 +92,7 @@ def test_bulk_exclude_removes_only_exact_duplicate_rows_from_this_batch(api):
     first = import_csv(api, PERSONAL, CLEAN, name="first.csv")
     second_content = CLEAN + "2026-02-03,Synthetic Unique Row,TEST-REV,14.00,\n"
     second = import_csv(api, PERSONAL, second_content, name="second.csv")
-    old_rows = records(client, PERSONAL, first["id"])
+    records(client, PERSONAL, first["id"])
     new_rows = records(client, PERSONAL, second["id"])
     duplicates = [row for row in new_rows if "overlap_candidate" in row["review_reasons"]]
     unique = [row for row in new_rows if "overlap_candidate" not in row["review_reasons"]]

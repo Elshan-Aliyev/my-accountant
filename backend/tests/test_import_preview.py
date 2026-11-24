@@ -4,9 +4,9 @@ import sqlite3
 import uuid
 
 import pytest
+from test_staged_review import BUSINESS, HEADER, NOT_FOUND, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
 
 import accounting.imports as imports
-from test_staged_review import BUSINESS, HEADER, NOT_FOUND, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
 
 ROWS = HEADER + "2026-09-01,Synthetic Preview A,TEST-PV,1.00,\n2026-09-02,Synthetic Preview B,TEST-PV,,2.00\n"
 

@@ -3,13 +3,20 @@ import json
 import sqlite3
 
 import pytest
-
-from accounting.categories import STARTER_CATEGORIES, is_prefix_only, merchant_key
 from test_categorization import audit_payloads, category, rules
 from test_posting import post
 from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
-    BUSINESS, HEADER, PERSONAL, account, api, import_csv, records, review,
+    BUSINESS,
+    HEADER,
+    PERSONAL,
+    account,
+    api,
+    import_csv,
+    records,
+    review,
 )
+
+from accounting.categories import STARTER_CATEGORIES, is_prefix_only, merchant_key
 
 STORES = HEADER + ("2026-03-01,SYNTHETIC BEANS #2231 TORONTO ON,TEST-LIB,4.50,\n"
                    "2026-03-02,SYNTHETIC BEANS #4410 OTTAWA ON,TEST-LIB,5.25,\n"

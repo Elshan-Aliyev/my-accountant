@@ -6,8 +6,8 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from accounting.backup import create_verified_backup
 

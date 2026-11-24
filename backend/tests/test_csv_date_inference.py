@@ -2,8 +2,9 @@
 import json
 import sqlite3
 
-from accounting.imports import _date_value, _parse_csv
 from test_staged_review import PERSONAL, api, import_csv, records  # noqa: F401  (``api`` is a fixture)
+
+from accounting.imports import _date_value, _parse_csv
 
 HEADER = "Date,Description,Account Number,CAD$\n"
 

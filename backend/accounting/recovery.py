@@ -28,7 +28,7 @@ import os
 import shutil
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -55,7 +55,7 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _set_name(label: str) -> str:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     return f"recovery-{label}-{stamp}"
 
 
@@ -288,7 +288,7 @@ def create_recovery_set(database_path: str | Path, evidence_dir: str | Path, des
                 data = _read_evidence(evidence_path(evidence_dir, scope_id, doc_id))
             except FileNotFoundError:
                 if required:
-                    raise RecoveryError("evidence_missing")
+                    raise RecoveryError("evidence_missing") from None
                 without.append({"document_id": doc_id, "scope_id": scope_id, "reason": "not_captured"})
                 continue
             except OSError as exc:
@@ -309,7 +309,7 @@ def create_recovery_set(database_path: str | Path, evidence_dir: str | Path, des
             "kind": "recovery_set",
             "status": "verified",
             "label": label,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
             "database": {"path": DATABASE_NAME, "size": snapshot.stat().st_size,
                          "sha256": _sha256_bytes(snapshot.read_bytes()), **database},
             "evidence_count": len(entries),

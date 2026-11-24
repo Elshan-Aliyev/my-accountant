@@ -138,7 +138,9 @@ def test_csv_supports_bom_semicolon_tabs_and_multiline_quoted_text():
 
 def test_xlsx_formula_without_cached_value_is_not_executed_and_needs_review():
     from io import BytesIO
+
     from openpyxl import Workbook
+
     from accounting.imports import _parse_document
 
     workbook = Workbook()
@@ -155,7 +157,9 @@ def test_xlsx_formula_without_cached_value_is_not_executed_and_needs_review():
 
 def test_jpeg_without_local_ocr_engine_remains_in_review(monkeypatch):
     from io import BytesIO
+
     from PIL import Image
+
     from accounting.imports import _parse_jpeg
 
     image_bytes = BytesIO()
@@ -214,7 +218,9 @@ def test_xlsx_account_column_matches_ac_no_variant():
 
 def test_xlsx_top_row_account_number_is_carried_to_transaction_rows():
     from io import BytesIO
+
     from openpyxl import Workbook
+
     from accounting.imports import _parse_xlsx
 
     workbook = Workbook()

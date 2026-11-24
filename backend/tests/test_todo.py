@@ -4,8 +4,7 @@ from test_categorization import category
 from test_ledger_categories import save
 from test_posting import post, ready_batch
 from test_register import seed
-from test_staged_review import BUSINESS, PERSONAL, account, api, import_csv  # noqa: F401  (``api`` is a fixture)
-from test_staged_review import CLEAN
+from test_staged_review import BUSINESS, CLEAN, PERSONAL, account, api, import_csv  # noqa: F401  (``api`` is a fixture)
 
 
 def todo(client, scope=PERSONAL):
@@ -24,7 +23,7 @@ def test_a_new_scope_only_has_getting_started_steps(api):
 
 def test_imported_rows_wait_for_review_until_posted(api):
     client, _, _ = api
-    batch = import_csv(api, PERSONAL, CLEAN)
+    import_csv(api, PERSONAL, CLEAN)
     body = todo(client)
     assert body["getting_started"] == {"has_account": False, "has_import": True, "has_posted": False}
     assert body["counts"]["rows_to_review"] == 2 and body["counts"]["imports_to_finish"] == 1

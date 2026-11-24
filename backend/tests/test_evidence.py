@@ -13,10 +13,10 @@ from accounting.imports import ImportErrorDetail, process_batch, recover_interru
 
 PERSONAL, BUSINESS = "default-personal", "default-business"
 STATEMENT = (
-    "Date,Description,Account Number,Debit CAD,Credit CAD\n"
-    "2025-09-01,Synthetic Evidence Rent,TEST-EVI,610.00,\n"
-    "2025-09-02,Synthetic Evidence Refund,TEST-EVI,,3.30\n"
-).encode("utf-8")
+    b"Date,Description,Account Number,Debit CAD,Credit CAD\n"
+    b"2025-09-01,Synthetic Evidence Rent,TEST-EVI,610.00,\n"
+    b"2025-09-02,Synthetic Evidence Refund,TEST-EVI,,3.30\n"
+)
 
 
 def database(tmp_path=None):

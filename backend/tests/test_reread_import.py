@@ -2,9 +2,10 @@
 import json
 import sqlite3
 
-import accounting.imports as imports
 from test_posting import post, ready_batch
-from test_staged_review import CLEAN, HEADER, PERSONAL, BUSINESS, api, import_csv, records, review, validation  # noqa: F401
+from test_staged_review import BUSINESS, CLEAN, HEADER, PERSONAL, api, import_csv, records, review, validation  # noqa: F401
+
+import accounting.imports as imports
 
 NOT_TRANSACTION = "Synthetic Export,Generated\nfoo,bar\n"
 

@@ -1,6 +1,5 @@
 """Sprint 9: read-only monthly / annual summary over the posted ledger (same figures as the category summary)."""
 import pytest
-
 from test_reports import FIELDS, figures, post_statement, seed
 from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
 

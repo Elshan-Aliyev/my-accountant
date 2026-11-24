@@ -4,7 +4,6 @@ import json
 import sqlite3
 
 import pytest
-
 from test_categorization import category, rules
 from test_register import ledger, register, seed
 from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)

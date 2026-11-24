@@ -4,7 +4,6 @@ import sqlite3
 import uuid
 
 import pytest
-
 from test_register import register, seed
 from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
 

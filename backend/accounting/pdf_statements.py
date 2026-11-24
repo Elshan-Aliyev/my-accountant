@@ -455,7 +455,7 @@ def _parse_account_activity(pages: list[Page], full_text: str) -> dict[str, Any]
     account = account_match.group(1).strip() if account_match else None
     opening = closing = None
     for page in pages:  # the summary: a row with two BALANCE labels, then a row with the two amounts
-        for upper, lower in zip(page.rows, page.rows[1:]):
+        for upper, lower in zip(page.rows, page.rows[1:], strict=False):
             if sum(_norm(w.text) == "balance" for w in upper.words) == 2 and not _activity_header(upper):
                 values = [amount_minor(w.text) for w in lower.words if amount_minor(w.text) is not None]
                 if len(values) == 2 and opening is None:

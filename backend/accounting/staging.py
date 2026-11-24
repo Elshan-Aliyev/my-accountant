@@ -20,11 +20,11 @@ from datetime import date
 from typing import Any
 
 from accounting.accounts import SUPPORTED_CURRENCIES
-from accounting.db import account_number_sql
 from accounting.categories import CategoryError, merchant_key, remember_rule, require_active_category, rule_for
+from accounting.db import account_number_sql
+from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 from accounting.merchant_list import CategoryContext, category_context
 from accounting.tax import TaxCategoryError, calculate, explain, require_active_tax_category
-from accounting.imports import NOT_FOUND, ImportErrorDetail, _audit, _require_batch
 
 # Parser review reasons and what resolves them.
 DATE_REASONS = {"missing_date", "unrecognized_date", "ambiguous_date", "missing_date_column", "conflicting_date_formats",

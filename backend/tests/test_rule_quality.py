@@ -51,7 +51,7 @@ def test_a_rule_your_own_choices_keep_overriding_is_switched_to_your_category(ap
     client, db_path, _ = api
     groceries, household = cats(client, "Groceries", "Household")
     add_rule(client, PERSONAL, "Synthetic Restore", groceries)
-    ids = seed(db_path, PERSONAL, [("2026-03-0%d" % d, "SYNTHETIC RESTORE #%d" % d, 1000 + d, None) for d in range(1, 5)])
+    ids = seed(db_path, PERSONAL, [(f"2026-03-0{d}", f"SYNTHETIC RESTORE #{d}", 1000 + d, None) for d in range(1, 5)])
     save(client, PERSONAL, [(ids[0], household), (ids[1], household), (ids[2], household), (ids[3], groceries)])
     [finding] = check(client)
     assert finding["kind"] == "disagrees"

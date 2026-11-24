@@ -3,14 +3,19 @@ import json
 import sqlite3
 
 import pytest
-
-import accounting.db as db
-from accounting.db import connect, migrate
 from test_categorization import audit_payloads, category, rules
 from test_merchant_list import enable_with_starter, merchant_list
 from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
-    BUSINESS, HEADER, PERSONAL, api, import_csv, records,
+    BUSINESS,
+    HEADER,
+    PERSONAL,
+    api,
+    import_csv,
+    records,
 )
+
+import accounting.db as db
+from accounting.db import connect, migrate
 
 ROWS = HEADER + ("2026-03-01,C-IDP PURCHASE-6181 SYNTHETIC KHORAK MARKET,TEST-ED,40.00,\n"
                  "2026-03-02,SYNTHETIC KHORAK #12 TORONTO ON,TEST-ED,12.00,\n"

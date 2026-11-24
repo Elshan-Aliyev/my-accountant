@@ -1,16 +1,15 @@
 """AI rule check with a local model (a fake stands in for Ollama): suggestions are validated by code before the user
 sees them, applied only when accepted, and an AI finding accepted 3 times becomes a definitive check (synthetic data)."""
 
-import json
 
 import pytest
-
-import accounting.ai_check as ai
 from test_categorization import category
 from test_ledger_categories import audit
 from test_register import seed
 from test_rule_merchant_editing import add_rule
 from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
+
+import accounting.ai_check as ai
 
 
 @pytest.fixture

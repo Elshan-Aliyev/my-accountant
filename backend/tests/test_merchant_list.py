@@ -3,16 +3,23 @@ import json
 import sqlite3
 
 import pytest
+from test_categorization import audit_payloads, category, rules
+from test_posting import post
+from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
+    BUSINESS,
+    HEADER,
+    PERSONAL,
+    account,
+    api,
+    import_csv,
+    records,
+    review,
+)
 
 import accounting.db as db
 from accounting.categories import STARTER_CATEGORIES, merchant_key
 from accounting.db import connect, migrate
 from accounting.merchant_list import ENTRIES
-from test_categorization import audit_payloads, category, rules
-from test_posting import post
-from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
-    BUSINESS, HEADER, PERSONAL, account, api, import_csv, records, review,
-)
 
 ROWS = HEADER + ("2026-03-01,TIM HORTONS #2231 TORONTO ON,TEST-ML,4.50,\n"
                  "2026-03-02,TIM HORTONS #2231 TORONTO ON,TEST-ML,,4.50\n"   # a refund: money in

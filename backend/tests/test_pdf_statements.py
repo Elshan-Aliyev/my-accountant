@@ -3,10 +3,10 @@ import json
 import uuid
 
 import pytest
-
-import accounting.imports as imports
 from pdf_builder import activity_statement, build_pdf, card_statement, chequing_statement
 from test_staged_review import PERSONAL, api, records, validation  # noqa: F401  (``api`` is a fixture)
+
+import accounting.imports as imports
 
 
 @pytest.fixture(autouse=True)

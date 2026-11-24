@@ -25,10 +25,20 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from accounting.categories import (
-    CategoryError, _audit, _stop_rule, _write, active_rules, covering_rule, is_prefix_only, match_key, merchant_key, rule_for, save_rule,
-)
 from accounting.ai_check import learned_findings
+from accounting.categories import (
+    CategoryError,
+    _audit,
+    _stop_rule,
+    _write,
+    active_rules,
+    covering_rule,
+    is_prefix_only,
+    match_key,
+    merchant_key,
+    rule_for,
+    save_rule,
+)
 from accounting.merchant_list import _entry_audit
 
 SCOPE_NOT_FOUND = "Scope not found"

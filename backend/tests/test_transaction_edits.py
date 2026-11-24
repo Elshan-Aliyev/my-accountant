@@ -7,14 +7,14 @@ import json
 import sqlite3
 
 import pytest
-
-import accounting.db as db
-from accounting.db import connect, migrate
 from test_categorization import category
 from test_ledger_categories import audit, save
 from test_posting import post, ready_batch
 from test_register import register, seed
 from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
+
+import accounting.db as db
+from accounting.db import connect, migrate
 
 ROWS = [("2026-01-03", "Synthetic Khorak Market", 2500, None), ("2026-01-05", "Synthetic Refund Desk", None, 900)]
 

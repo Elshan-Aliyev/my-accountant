@@ -3,11 +3,10 @@ import sqlite3
 import time
 import uuid
 
-import pytest
+from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
 
 from accounting.db import connect
 from accounting.reports import year_comparison
-from test_staged_review import BUSINESS, PERSONAL, api  # noqa: F401  (``api`` is a fixture)
 
 
 def seed(db_path, scope, rows, category=None):

@@ -23,7 +23,14 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from accounting.categories import (
-    CategoryError, _audit, _require_scope, _write, active_rules, merchant_key, require_active_category, typed_key,
+    CategoryError,
+    _audit,
+    _require_scope,
+    _write,
+    active_rules,
+    merchant_key,
+    require_active_category,
+    typed_key,
 )
 from accounting.db import account_name_key
 

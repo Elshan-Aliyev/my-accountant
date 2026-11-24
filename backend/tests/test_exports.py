@@ -4,10 +4,10 @@ import json
 import sqlite3
 
 import pytest
-
-import accounting.exports as exports
 from test_reports import post_statement, seed
 from test_staged_review import BUSINESS, HEADER, PERSONAL, api, import_csv  # noqa: F401  (``api`` is a fixture)
+
+import accounting.exports as exports
 
 BOM = b"\xef\xbb\xbf"
 HEADER_LINE = ("Date,Payment Source,Description,Expense Category,Tax category,Withdrawal (HST),Deposit (HST),"

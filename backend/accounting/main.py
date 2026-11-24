@@ -6,28 +6,28 @@ import hmac
 import os
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
+from accounting import ai_check
 from accounting.accounts import (
     AccountError,
     create_account,
-    delete_account,
     deactivate_account,
+    delete_account,
     get_account,
     list_accounts,
     update_account,
 )
 from accounting.categories import (
     CategoryError,
-    create_category,
-    deactivate_category,
     add_starter_categories,
+    create_category,
     create_rule,
+    deactivate_category,
     deactivate_rule,
     list_categories,
     list_rules,
@@ -36,27 +36,9 @@ from accounting.categories import (
     update_rule,
 )
 from accounting.db import connect, migrate
-from accounting.settings import get_settings, set_default_currency
-from accounting.merchant_list import list_state, remove_entry, save_entry, set_enabled, set_excluded
-from accounting.tax import (
-    TaxCategoryError,
-    create_tax_category,
-    deactivate_tax_category,
-    list_tax_categories,
-    rename_tax_category,
-)
-from accounting.posting import PostingError, post_batch
 from accounting.duplicates import DuplicateError, dismiss_group, find_duplicates, remove_transactions, restore_transactions
-from accounting import ai_check
-from accounting.rule_quality import check_rules, tidy_rules
-from accounting.todo import TodoError, todo
-from accounting.transaction_edits import EditError, edit_transaction
-from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
-from accounting.ledger_categories import rule_matches, save_transaction_categories
-from accounting.reports import ReportError, category_summary, period_summary, year_comparison
-from accounting.transfers import TransferError, decide, list_transfers, undo
-from accounting.exports import ExportError, check_destination, preview as export_preview, write_register_csv
-from accounting.staging import ReviewError, apply_review, assign_file_account, bulk_exclude_records, decorate_records, exclude_duplicate_rows, exclude_non_transactions, validate_batch
+from accounting.exports import ExportError, check_destination, write_register_csv
+from accounting.exports import preview as export_preview
 from accounting.imports import (
     NOT_FOUND,
     STALE_PREVIEW,
@@ -68,13 +50,40 @@ from accounting.imports import (
     list_overlap_candidates,
     preview_folder,
     process_scoped_batch,
-    reread_scoped_batch,
     recover_interrupted_batches,
+    reread_scoped_batch,
     scan_folder,
     scoped_batch_detail,
     scopes,
 )
+from accounting.ledger_categories import rule_matches, save_transaction_categories
+from accounting.merchant_list import list_state, remove_entry, save_entry, set_enabled, set_excluded
+from accounting.posting import PostingError, post_batch
+from accounting.register import MAX_MATCHING_IDS, MAX_PAGE_SIZE, RegisterError, RegisterQuery, list_transactions, matching_ids
+from accounting.reports import ReportError, category_summary, period_summary, year_comparison
+from accounting.rule_quality import check_rules, tidy_rules
 from accounting.runtime import acquire_instance_lock
+from accounting.settings import get_settings, set_default_currency
+from accounting.staging import (
+    ReviewError,
+    apply_review,
+    assign_file_account,
+    bulk_exclude_records,
+    decorate_records,
+    exclude_duplicate_rows,
+    exclude_non_transactions,
+    validate_batch,
+)
+from accounting.tax import (
+    TaxCategoryError,
+    create_tax_category,
+    deactivate_tax_category,
+    list_tax_categories,
+    rename_tax_category,
+)
+from accounting.todo import TodoError, todo
+from accounting.transaction_edits import EditError, edit_transaction
+from accounting.transfers import TransferError, decide, list_transfers, undo
 
 
 def database_path() -> Path:

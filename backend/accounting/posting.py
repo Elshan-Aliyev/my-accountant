@@ -25,7 +25,20 @@ from accounting.accounts import SUPPORTED_CURRENCIES
 from accounting.evidence import EvidenceError, evidence_root, verify_evidence
 from accounting.imports import _audit, _require_batch
 from accounting.merchant_list import category_context
-from accounting.staging import ROW_LIMIT, _ROWS, _currency, _effective, _effective_overlaps, _evidence_recorded, _findings, _valid_date, effective_category, effective_tax, posting_summary, validate_batch
+from accounting.staging import (
+    _ROWS,
+    ROW_LIMIT,
+    _currency,
+    _effective,
+    _effective_overlaps,
+    _evidence_recorded,
+    _findings,
+    _valid_date,
+    effective_category,
+    effective_tax,
+    posting_summary,
+    validate_batch,
+)
 
 POSTING_MESSAGES = {
     "batch_not_ready": "This import is not ready to post. Nothing was posted; resolve the listed rows first.",

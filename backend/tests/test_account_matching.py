@@ -3,13 +3,20 @@ import json
 import sqlite3
 
 import pytest
+from test_posting import post  # noqa: F401
+from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
+    BUSINESS,
+    PERSONAL,
+    api,
+    codes,
+    import_csv,
+    records,
+    review,
+    validation,
+)
 
 import accounting.db as db
 from accounting.db import connect, migrate
-from test_posting import post  # noqa: F401
-from test_staged_review import (  # noqa: F401  (``api`` is a fixture)
-    BUSINESS, PERSONAL, api, codes, import_csv, records, review, validation,
-)
 
 CARD = "5446 12XX XXXX 0897"
 # No currency anywhere: plain Debit/Credit headers and plain amounts.

@@ -1,7 +1,6 @@
 """Finding transactions posted twice, removing the extra copies (reversibly), and dismissing groups that are not duplicates."""
 
 import json
-import sqlite3
 
 from test_categorization import category
 from test_ledger_categories import audit, save

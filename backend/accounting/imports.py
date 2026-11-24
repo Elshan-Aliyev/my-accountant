@@ -17,7 +17,7 @@ import zipfile
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from accounting.db import CROSS_SCOPE_ERROR, CROSS_SCOPE_MESSAGE
 from accounting.evidence import EVIDENCE_MESSAGES, EvidenceError, evidence_path, evidence_root, preserve_evidence
@@ -146,7 +146,7 @@ def _infer_date_order(records: list[dict[str, Any]], raw_dates: list[str]) -> No
     numeric date for review; otherwise the ambiguity stays. Each affected row records what was decided and its
     original text; the order never leaves this file.
     """
-    numeric = [(record, raw, match) for record, raw in zip(records, raw_dates)
+    numeric = [(record, raw, match) for record, raw in zip(records, raw_dates, strict=False)
                if (match := _NUMERIC_DATE.fullmatch(raw.strip()))]
     if not numeric:
         return
@@ -331,7 +331,7 @@ def _normalize_row(headers: list[Any], values: list[Any], locator: str, method: 
         reasons.append("missing_amount_column")
     if (debit_minor is not None or credit_minor is not None) and currency is None:
         reasons.append("missing_currency")
-    raw_values = {str(header or f"column_{index + 1}"): value for index, (header, value) in enumerate(zip(headers, values))}
+    raw_values = {str(header or f"column_{index + 1}"): value for index, (header, value) in enumerate(zip(headers, values, strict=False))}
     for index, value in enumerate(values[len(headers):], start=1):
         raw_values[f"extra_column_{index}"] = value
     normalized = {
