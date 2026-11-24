@@ -5,7 +5,7 @@ Local-first Windows desktop accounting application. Sprint 2 adds local statemen
 ## Requirements
 
 - Windows 10/11
-- Python 3.11 or newer for development and backend packaging
+- Python 3.12 or newer for development and backend packaging
 - Node.js 20 or newer and npm
 - Rust stable toolchain with Cargo (install via [rustup.rs](https://rustup.rs/))
 - Microsoft C++ Build Tools and WebView2 Runtime for Tauri on Windows

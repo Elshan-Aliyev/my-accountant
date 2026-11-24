@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "accounting-intelligence"
 version = "0.4.9"
 description = "Local-first accounting application backend"
-requires-python = ">=3.11"
+requires-python = ">=3.12"  # Path.is_junction (refusing junctions in evidence and backup folders)
 dependencies = [
   "fastapi>=0.110,<1",
   "uvicorn[standard]>=0.27,<1",
@@ -27,7 +27,7 @@ pythonpath = ["backend"]
 
 [tool.ruff]
 line-length = 160
-target-version = "py311"
+target-version = "py312"
 src = ["backend", "tools"]
 
 [tool.ruff.lint]
