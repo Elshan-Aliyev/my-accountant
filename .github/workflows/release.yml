@@ -56,7 +56,7 @@ jobs:
           cd src-tauri/target/release/bundle/msi
           sha256sum *.msi | tee SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: installer
           path: |
