@@ -1,6 +1,7 @@
 {
   "name": "accounting-intelligence-desktop",
   "private": true,
+  "license": "MIT",
   "version": "0.5.0",
   "type": "module",
   "scripts": {
@@ -13,8 +14,8 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0",
-    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
     "react": "^18.3.0",
     "react-dom": "^18.3.0"
   },
@@ -27,4 +28,3 @@
     "vite": "^5.4.0"
   }
 }
-

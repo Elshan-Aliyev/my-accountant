@@ -163,6 +163,50 @@ fn restart_backend(app: AppHandle, manager: State<'_, BackendManager>) -> Backen
     }
 }
 
+/// What "Check for updates" found. The check is only ever started by the person; the app never looks on its own.
+#[derive(Serialize)]
+struct UpdateInfo {
+    current: String,
+    available: Option<String>,
+    notes: Option<String>,
+}
+
+fn update_error(error: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error;
+    match error {
+        Error::Reqwest(_) | Error::Network(_) => "The update server could not be reached. Check the internet connection and try again.".into(),
+        Error::ReleaseNotFound => "No published release was found.".into(),
+        Error::Minisign(_) | Error::SignatureUtf8(_) | Error::Base64(_) | Error::SignedVersionMismatch { .. } | Error::MissingSignedVersion =>"The update was refused: its signature does not match this app's key.".into(),
+        _ => "The update check failed. Try again later, or download the installer from the Releases page.".into(),
+    }
+}
+
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let current = app.package_info().version.to_string();
+    let update = app.updater().map_err(update_error)?.check().await.map_err(update_error)?;
+    Ok(UpdateInfo { current, available: update.as_ref().map(|u| u.version.clone()), notes: update.and_then(|u| u.body) })
+}
+
+/// Downloads, verifies and installs `version`. The local service is stopped first so the installer can replace it,
+/// then Windows Installer takes over and the app closes.
+#[tauri::command]
+async fn install_update(app: AppHandle, version: String) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let handle = app.clone();
+    let updater = app
+        .updater_builder()
+        .on_before_exit(move || handle.state::<BackendManager>().stop())
+        .build()
+        .map_err(update_error)?;
+    let update = updater.check().await.map_err(update_error)?.ok_or("The app is already up to date.")?;
+    if update.version != version {
+        return Err(format!("A different version ({}) is now available. Check again before installing.", update.version));
+    }
+    update.download_and_install(|_, _| {}, || {}).await.map_err(update_error)
+}
+
 fn backend_executable(app: &AppHandle) -> Result<PathBuf, String> {
     if cfg!(debug_assertions) {
         Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/backend/accounting-backend.exe"))
@@ -251,7 +295,8 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(BackendManager::default())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![backend_config, restart_backend])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![backend_config, restart_backend, check_for_update, install_update])
         .setup(|app| {
             let manager = app.state::<BackendManager>();
             if let Err(message) = manager.start(app.handle()) { manager.set_error(&message); }

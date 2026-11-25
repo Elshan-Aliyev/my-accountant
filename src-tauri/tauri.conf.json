@@ -18,8 +18,16 @@
   "bundle": {
     "active": true,
     "targets": "msi",
+    "createUpdaterArtifacts": true,
     "icon": ["icons/icon.ico"],
     "resources": { "../build/backend/accounting-backend.exe": "accounting-backend.exe" }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENENzVCMjQ1MUQ2NTYwMUIKUldRYllHVWRSYkoxelh2MWxVQkxxMHo3WngyeGM4b3ljMkxkclVGamlBc05HelNuT3I1Wjl3YjYK",
+      "endpoints": ["https://github.com/Elshan-Aliyev/my-accountant/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
   }
 }
 

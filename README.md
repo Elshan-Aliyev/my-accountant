@@ -5,7 +5,7 @@
 A Windows desktop bookkeeping app for a Canadian household and small business. It reads bank and card statements
 (CSV, Excel, PDF and scanned images), keeps every transaction with evidence of where it came from, and categorizes
 them with rules plus a local AI. **Nothing leaves the computer**: there is no cloud service and no account, and the AI
-model runs on the user's own machine.
+model runs on the user's own machine. The only network request is a signed-update check, made when the user clicks it.
 
 ![Workspace: the To do list, statement import and the register](docs/images/workspace.png)
 
@@ -72,6 +72,10 @@ flowchart LR
   share a town are dropped before the user sees them. This is measured in [docs/AI_EVAL.md](docs/AI_EVAL.md).
 - **Logs never carry financial content.** Requests are logged by route template, never the path values or query
   string. Errors are logged by type and stack, never the message. Tests enforce both rules.
+- **Updates are signed and only fetched on request.** "Check for updates" (Settings → Preferences) is the app's only
+  network request. The release workflow signs the MSI with a minisign key held as a repository secret and publishes
+  `latest.json`; the app verifies the signature against the public key in `tauri.conf.json`, stops its backend so the
+  installer can replace it, and hands over to Windows Installer. A draft release is never offered.
 
 ## Quality
 
@@ -87,8 +91,9 @@ flowchart LR
   - the AI evaluation;
   - the TypeScript type check, frontend tests and a production build.
 - **Releases** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): a `vX.Y.Z` tag runs the tests,
-  builds the MSI, writes SHA-256 checksums and drafts a GitHub release with the changelog section. Dependabot keeps
-  pip, npm, cargo and Actions dependencies current.
+  builds and signs the MSI, writes the update manifest ([`tools/updater_manifest.py`](tools/updater_manifest.py)) and
+  SHA-256 checksums, and drafts a GitHub release with the changelog section. Publishing the draft makes it the update
+  every installed copy is offered. Dependabot keeps pip, npm, cargo and Actions dependencies current.
 
 ## Try it
 
@@ -124,6 +129,9 @@ npm run tauri dev                                              # the desktop app
 python tools/version.py 0.5.0                                  # set the version in every file
 ```
 
+A local `tauri build` signs the installer for updates, so it needs the update key:
+`$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $HOME\.tauri\accounting-intelligence-updater.key -Raw`.
+
 Data lives in `%APPDATA%\local.accounting.intelligence\` (database, `evidence\`, `logs\backend.log`). Pre-migration
 backups go to `%LOCALAPPDATA%\Accounting Intelligence Backups\`. Feature notes are in [`docs/`](docs/), and releases
 in [CHANGELOG.md](CHANGELOG.md).
@@ -141,3 +149,8 @@ in [CHANGELOG.md](CHANGELOG.md).
 - Calculations use decimal or rational rates and round once per transaction to the nearest cent, with exact half-cent
   results rounded away from zero. Refunds reverse the original cash-flow and HST signs. Transfers are cash movements
   between accounts, not income or expense, and must be identified and matched before reporting.
+
+## Licence
+
+MIT; see [LICENSE](LICENSE). Security notes and how to report a problem: [SECURITY.md](SECURITY.md).
+

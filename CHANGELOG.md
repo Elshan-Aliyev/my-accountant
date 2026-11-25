@@ -3,6 +3,16 @@
 Versions follow `MAJOR.MINOR.PATCH`. `python tools/version.py X.Y.Z` sets the version everywhere; a `vX.Y.Z` tag builds
 the Windows installer in CI.
 
+## Unreleased
+
+- **Check for updates** (Settings → Preferences): the app checks GitHub only when clicked, shows the new version's
+  notes, and installs it after a confirmation. Installers are signed; an update whose signature does not match the key
+  built into the app is refused. The local service is stopped before Windows Installer replaces it.
+- The release workflow signs the MSI and publishes `latest.json`; a draft release is never offered as an update.
+- MIT licence, SECURITY.md.
+- Dependencies: Tauri 2.12.7, tauri-build 2.7.6, the dialog plugin 2.8.4, uuid 1.29.3, windows-sys 0.61; GitHub
+  Actions v7 (Node 24); Pillow below 14 and pytest below 10 allowed.
+
 ## 0.5.0 — 2026-11-24
 
 - Fix: the AI check accepted two businesses that only share a town ("toronto hydro", "toronto pizza") as one.

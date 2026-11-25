@@ -124,6 +124,11 @@ a.nav-item { text-decoration: none; }
 .account-notice { margin-top: 12px; }
 .default-currency { margin-top: 12px; align-items: center; }
 .default-currency .review-hint { margin: 0; max-width: 420px; }
+.updates-panel { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); flex-direction: column; align-items: flex-start; gap: 6px; }
+.updates-panel h3 { margin: 0; font-size: 12px; }
+.updates-panel .review-hint { margin: 0; max-width: 520px; }
+.updates-panel .button-row { display: flex; gap: 8px; }
+.update-notes { margin: 0; max-width: 520px; max-height: 160px; overflow: auto; white-space: pre-wrap; font: inherit; font-size: 10px; color: var(--ink); background: var(--panel, #f7f6f2); border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; }
 .row-account { margin: 4px 0 12px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 6px; background: #f7faf7; }
 .row-account .review-hint { margin-top: 0; }
 .account-list { margin-top: 14px; border-top: 1px solid var(--line); }

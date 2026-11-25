@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
 import { confirmAction } from "./confirm";
+import { UpdatesPanel } from "./UpdatesPanel";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
 import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./settings";
@@ -1824,6 +1825,7 @@ function App() {
               </select></label>
               <p className="review-hint">Used only when a statement shows no currency and the row has no account. A row's account currency comes first. Applies to all scopes; posted transactions never change.</p>
             </div>
+            <UpdatesPanel inDesktop={isTauri()} unsavedChanges={pendingCategories.size} confirm={ask} />
             {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
           </section>
           </>}

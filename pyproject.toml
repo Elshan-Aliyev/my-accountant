@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "accounting-intelligence"
 version = "0.5.0"
 description = "Local-first accounting application backend"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"  # Path.is_junction (refusing junctions in evidence and backup folders)
 dependencies = [
   "fastapi>=0.110,<1",
@@ -13,12 +15,12 @@ dependencies = [
   "openpyxl>=3.1,<4",
   "xlrd>=2,<3",
   "pypdfium2>=4.30,<6",
-  "Pillow>=10,<13",
+  "Pillow>=10,<14",
   "pytesseract>=0.3.10,<1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<9", "httpx>=0.27,<1", "ruff>=0.6,<1"]
+dev = ["pytest>=8,<10", "httpx>=0.27,<1", "ruff>=0.6,<1"]
 build = ["pyinstaller>=6.11,<7"]
 
 [tool.pytest.ini_options]
