@@ -471,3 +471,14 @@ a.nav-item { text-decoration: none; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 details.export-panel > summary { cursor: pointer; font-weight: 600; }
 details.export-panel[open] > summary { margin-bottom: 8px; }
+
+/* UI step 4: reports. */
+.segmented { display: inline-flex; border: 1px solid #cdd8d0; border-radius: 8px; overflow: hidden; background: white; }
+.segmented button { border: 0; border-right: 1px solid #e1e8e2; background: transparent; padding: 7px 12px; font-size: 13px; font-weight: 600; color: #3d4f45; }
+.segmented button:last-child { border-right: 0; }
+.segmented button:hover:not(.active) { background: #f3f8f5; }
+.segmented button.active { background: #285342; color: white; }
+.report-range { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 14px; }
+.report-range label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.report-range input { height: 34px; border: 1px solid #cdd8d0; border-radius: 6px; padding: 0 8px; font: inherit; font-size: 13px; }
+.section-heading-row h2 { display: flex; align-items: center; gap: 6px; }

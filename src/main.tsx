@@ -32,7 +32,8 @@ import { canStartImport, describePreview, previewProblem, scanRequestBody, type 
 import { canPost, confirmPostingText, postingFailureMessage, problemRows, resultIsShown, summarizePosting, type PostingResult } from "./posting";
 import { devBackendConfig, request, type BackendConfig } from "./api";
 import { FirstUseTip, HelpTip } from "./HelpTip";
-import { CategorySummaryPanel, PeriodSummaryPanel } from "./ReportPanels";
+import { CategorySummaryPanel, PeriodSummaryPanel, ReportRange } from "./ReportPanels";
+import { localToday, presetRange, type Preset } from "./dateRanges";
 import type { ImportBatch, ImportFile, Overlap, RecordPage, Scope, SourceDocument, StagedRecord } from "./types";
 import "./styles.css";
 
@@ -165,6 +166,7 @@ function App() {
     return next;
   });
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [report, setReport] = useState<{ preset: Preset; range: { from: string; to: string } }>(() => ({ preset: "ytd", range: presetRange("ytd", localToday())! }));
   const [tipsSeen, setTipsSeen] = useState<Set<string>>(() => {
     try { return parseSeen(window.localStorage.getItem(TIPS_KEY)); } catch { return new Set(); }
   });
@@ -2343,7 +2345,7 @@ function App() {
               <div><h2>Transfers <HelpTip id="transfers" /></h2></div>
               <button className="subtle-button" onClick={() => void transferLoader.current?.reload()} disabled={!serviceOnline || visibleTransfers.loading} aria-label="Reload" title="Reload">↻</button>
             </div>
-            <p className="accounts-intro">Possible transfers between this scope's own accounts: a withdrawal and a deposit in different accounts with the same currency and exactly the same amount, at most {visibleTransfers.data?.window_days ?? 3} days apart. Descriptions are not used to match. These are suggestions only: nothing is treated as a transfer until you confirm it, and posted transactions are never changed.</p>
+            <p className="accounts-intro">Pairs of a withdrawal and a deposit between your own accounts that may be one transfer. Nothing changes until you confirm.</p>
             {transferMessage && <div className="detail-empty">{transferMessage}</div>}
             {transferStatusText && <div className={`detail-empty ${visibleTransfers.error ? "register-error" : ""}`}>{transferStatusText}</div>}
             {!!visibleTransfers.data?.candidates.length && (
@@ -2380,9 +2382,10 @@ function App() {
           {appView.tab === "overview" && <ChartsPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion}
             fetchComparison={fetchComparison} help={<HelpTip id="charts" />} />}
 
-          {appView.tab === "category" && <CategorySummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />}
+          {(appView.tab === "category" || appView.tab === "period") && <ReportRange preset={report.preset} range={report.range} onChange={(preset, range) => setReport({ preset, range })} />}
+          {appView.tab === "category" && <CategorySummaryPanel scopeId={scopeId} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} range={report.range} help={<HelpTip id="categorySummary" />} />}
 
-          {appView.tab === "period" && <PeriodSummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />}
+          {appView.tab === "period" && <PeriodSummaryPanel scopeId={scopeId} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} range={report.range} help={<HelpTip id="periodSummary" />} />}
         </>}
 
         {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}

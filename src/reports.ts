@@ -1,6 +1,6 @@
 /** Read-only category summary of one scope's posted ledger (exact integer cents; unknown stays unknown). */
 
-import { moneyText } from "./format.ts";
+import { dateText, moneyText } from "./format.ts";
 
 export type SummaryFigures = {
   transaction_count: number;
@@ -112,9 +112,9 @@ export function periodLabel(period: string | null): string {
 }
 
 export function rangeLabel(data: ReportBase): string {
-  if (data.date_from && data.date_to) return `${data.date_from} to ${data.date_to}`;
-  if (data.date_from) return `from ${data.date_from}`;
-  if (data.date_to) return `up to ${data.date_to}`;
+  if (data.date_from && data.date_to) return `${dateText(data.date_from)} to ${dateText(data.date_to)}`;
+  if (data.date_from) return `from ${dateText(data.date_from)}`;
+  if (data.date_to) return `up to ${dateText(data.date_to)}`;
   return "all dates";
 }
 

@@ -59,6 +59,7 @@ test("charts compare this year with last year", async ({ page }) => {
 
 test("the category summary totals every posted transaction", async ({ page }) => {
   await openTab(page, "Reports", "By category");
+  await page.getByRole("group", { name: "Date range" }).getByRole("button", { name: "All dates" }).click();
   const total = page.getByRole("row", { name: /^Total/ }).first();
   await expect(total).toContainText("840");
 });

@@ -1,21 +1,41 @@
-/** The read-only reports of posted transactions: Category summary and Period summary. Each panel owns its range,
- * loader and view; the app only says which scope is selected and bumps ``refreshKey`` when the ledger changes. */
-import { useEffect, useRef, useState } from "react";
+/** The read-only reports of posted transactions: Category summary and Period summary. Both follow one date range
+ * (ReportRange, shared on the Reports page) and load as soon as it changes; the app bumps ``refreshKey`` when the
+ * ledger changes. */
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { FetchJson } from "./api";
+import { PRESETS, localToday, presetRange, type Preset } from "./dateRanges";
 import {
   PERIOD_COLUMNS, SUMMARY_COLUMNS, candidateNotice, createSummaryLoader, periodLabel, periodSummaryPath, rangeLabel, rangeProblem, summaryCategoryLabel,
   summaryPath, summaryStatus, toSummaryRow, type CategorySummary, type DateRange, type Period, type PeriodRange, type PeriodSummary,
   type SummaryLoader, type SummaryView,
 } from "./reports";
 
-type PanelProps = { scopeId: string; scopeName: string; online: boolean; refreshKey: number; fetchJson: FetchJson };
+type PanelProps = { scopeId: string; online: boolean; refreshKey: number; fetchJson: FetchJson; range: DateRange; help?: ReactNode };
+
+/** The shared date range: presets, or two dates when Custom is chosen. */
+export function ReportRange({ preset, range, onChange }: { preset: Preset; range: DateRange; onChange: (preset: Preset, range: DateRange) => void }) {
+  return (
+    <div className="report-range" role="group" aria-label="Date range">
+      <div className="segmented">
+        {PRESETS.map((item) => (
+          <button key={item.id} type="button" className={preset === item.id ? "active" : ""} aria-pressed={preset === item.id}
+            onClick={() => onChange(item.id, presetRange(item.id, localToday()) ?? range)}>{item.label}</button>
+        ))}
+      </div>
+      {preset === "custom" && <>
+        <label>From<input type="date" aria-label="Report from date" value={range.from} onChange={(e) => onChange("custom", { ...range, from: e.target.value })} /></label>
+        <label>To<input type="date" aria-label="Report to date" value={range.to} onChange={(e) => onChange("custom", { ...range, to: e.target.value })} /></label>
+      </>}
+    </div>
+  );
+}
 
 /** A summary loader that follows the selected scope and reloads when ``refreshKey`` changes (not on first render). */
 function useSummary<T extends CategorySummary | PeriodSummary, Q extends DateRange>(
   scopeId: string, refreshKey: number, fetchJson: FetchJson, path: (scope: string, range: Q) => string, initial: Q,
 ) {
   const [view, setView] = useState<SummaryView<T, Q>>({ scopeId: "", range: initial, data: null, loading: false, error: "" });
-  const [range, setRange] = useState<Q>(initial);
+  const range = initial;
   const fetchRef = useRef(fetchJson);
   fetchRef.current = fetchJson;
   const loader = useRef<SummaryLoader<Q> | null>(null);
@@ -25,39 +45,37 @@ function useSummary<T extends CategorySummary | PeriodSummary, Q extends DateRan
   }
   useEffect(() => {
     if (!scopeId) return;
-    setRange(initial);
     void loader.current?.switchScope(scopeId);
   }, [scopeId]);
+  // A new range (or grouping) loads at once; an incomplete custom range waits.
+  const key = JSON.stringify(range);
+  const firstRange = useRef(key);
+  useEffect(() => {
+    if (key === firstRange.current) return;
+    firstRange.current = key;
+    if (!rangeProblem(range)) void loader.current?.show(range);
+  }, [key]);
   const firstKey = useRef(refreshKey);
   useEffect(() => {
     if (refreshKey !== firstKey.current) void loader.current?.reload();
   }, [refreshKey]);
   const visible: SummaryView<T, Q> = view.scopeId === scopeId ? view : { scopeId, range: initial, data: null, loading: true, error: "" };
-  return { visible, range, setRange, loader: loader.current, problem: rangeProblem(range) };
+  return { visible, loader: loader.current, problem: rangeProblem(range) };
 }
 
 function Rows({ cells }: { cells: string[] }) {
   return <>{cells.map((cell, index) => <td key={index} className={index >= 1 ? "amount" : ""}>{cell}</td>)}</>;
 }
 
-const NO_RANGE: DateRange = { from: "", to: "" };
-const MONTHS: PeriodRange = { from: "", to: "", period: "month" };
 
-export function CategorySummaryPanel({ scopeId, scopeName, online, refreshKey, fetchJson }: PanelProps) {
-  const { visible, range, setRange, loader, problem } = useSummary<CategorySummary, DateRange>(scopeId, refreshKey, fetchJson, summaryPath, NO_RANGE);
+export function CategorySummaryPanel({ scopeId, online, refreshKey, fetchJson, range, help }: PanelProps) {
+  const { visible, loader, problem } = useSummary<CategorySummary, DateRange>(scopeId, refreshKey, fetchJson, summaryPath, range);
   const message = online ? summaryStatus(visible) : "Connect to the local service to see the summary.";
   return (
     <section className="register-section" id="category-summary">
       <div className="section-heading-row">
-        <div><h2>Category summary</h2></div>
-        <button className="subtle-button" onClick={() => void loader.reload()} disabled={!online || visible.loading}>Refresh <span>↻</span></button>
-      </div>
-      <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers you have confirmed are shown on their own row; transfers that are unconfirmed, or to accounts you have not registered, stay in the category rows, so these remain cash-flow totals, not income or expenses. Nothing here decides whether HST is recoverable.</p>
-      <div className="summary-filter">
-        <label>From<input type="date" aria-label="Summary from date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
-        <label>To<input type="date" aria-label="Summary to date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
-        <button className="primary-button" onClick={() => void loader.show(range)} disabled={!online || visible.loading || !!problem}>Show summary</button>
-        <button className="subtle-button" onClick={() => { setRange(NO_RANGE); void loader.show(NO_RANGE); }} disabled={!online || visible.loading}>All dates</button>
+        <h2>Category summary {help}</h2>
+        <button className="subtle-button reload-button" onClick={() => void loader.reload()} disabled={!online || visible.loading} aria-label="Reload" title="Reload">↻</button>
       </div>
       {problem && <div className="detail-empty register-error">{problem}</div>}
       {message && <div className={`detail-empty ${visible.error ? "register-error" : ""}`}>{message}</div>}
@@ -84,25 +102,19 @@ export function CategorySummaryPanel({ scopeId, scopeName, online, refreshKey, f
   );
 }
 
-export function PeriodSummaryPanel({ scopeId, scopeName, online, refreshKey, fetchJson }: PanelProps) {
-  const { visible, range, setRange, loader, problem } = useSummary<PeriodSummary, PeriodRange>(scopeId, refreshKey, fetchJson, periodSummaryPath, MONTHS);
+export function PeriodSummaryPanel({ scopeId, online, refreshKey, fetchJson, range: dates, help }: PanelProps) {
+  const [period, setPeriod] = useState<Period>("month");
+  const range: PeriodRange = { ...dates, period };
+  const { visible, problem } = useSummary<PeriodSummary, PeriodRange>(scopeId, refreshKey, fetchJson, periodSummaryPath, range);
   const message = online ? summaryStatus(visible) : "Connect to the local service to see the period summary.";
   return (
     <section className="register-section" id="period-summary">
       <div className="section-heading-row">
-        <div><h2>Period summary</h2></div>
-        <button className="subtle-button" onClick={() => void loader.reload()} disabled={!online || visible.loading}>Refresh <span>↻</span></button>
-      </div>
-      <p className="accounts-intro">The Category summary's figures by calendar month or year of the transaction date. Confirmed transfers are shown on their own row, and HST totals include only transactions whose tax is known. Unconfirmed transfers stay in their periods, so these remain cash-flow totals, not income or expenses. Months or years with no posted transactions are not listed.</p>
-      <div className="summary-filter">
-        <label>Group by<select aria-label="Group by" value={range.period} onChange={(e) => setRange({ ...range, period: e.target.value as Period })}>
-          <option value="month">Month</option>
-          <option value="year">Year</option>
-        </select></label>
-        <label>From<input type="date" aria-label="Period from date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
-        <label>To<input type="date" aria-label="Period to date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
-        <button className="primary-button" onClick={() => void loader.show(range)} disabled={!online || visible.loading || !!problem}>Show periods</button>
-        <button className="subtle-button" aria-label="Period summary: all dates" onClick={() => { const all = { ...range, from: "", to: "" }; setRange(all); void loader.show(all); }} disabled={!online || visible.loading}>All dates</button>
+        <h2>Period summary {help}</h2>
+        <div className="segmented" role="group" aria-label="Group by">
+          <button type="button" className={period === "month" ? "active" : ""} aria-pressed={period === "month"} onClick={() => setPeriod("month")}>By month</button>
+          <button type="button" className={period === "year" ? "active" : ""} aria-pressed={period === "year"} onClick={() => setPeriod("year")}>By year</button>
+        </div>
       </div>
       {problem && <div className="detail-empty register-error">{problem}</div>}
       {message && <div className={`detail-empty ${visible.error ? "register-error" : ""}`}>{message}</div>}

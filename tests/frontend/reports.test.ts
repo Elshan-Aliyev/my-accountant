@@ -46,11 +46,11 @@ test("status text names the range and errors", () => {
   const view: SummaryView = { scopeId: "s", range: ALL, data: summary("s", 0), loading: false, error: "" };
   assert.equal(summaryStatus(view), "No posted transactions for all dates.");
   assert.equal(summaryStatus({ ...view, data: summary("s", 0, { date_from: "2026-05-01", date_to: "2026-05-31" }) }),
-    "No posted transactions for 2026-05-01 to 2026-05-31.");
+    "No posted transactions for May 1, 2026 to May 31, 2026.");
   assert.equal(summaryStatus({ ...view, data: summary("s", 2) }), "");
   assert.equal(summaryStatus({ ...view, loading: true }), "Loading summary…");
   assert.equal(summaryStatus({ ...view, error: "Scope not found" }), "The summary could not be loaded: Scope not found");
-  assert.equal(rangeLabel(summary("s", 1, { date_to: "2026-05-31" })), "up to 2026-05-31");
+  assert.equal(rangeLabel(summary("s", 1, { date_to: "2026-05-31" })), "up to May 31, 2026");
 });
 
 test("a late answer for the previous scope or range never replaces the current one", async () => {
