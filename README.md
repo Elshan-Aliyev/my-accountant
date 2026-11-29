@@ -7,11 +7,11 @@ A Windows desktop bookkeeping app for a Canadian household and small business. I
 them with rules plus a local AI. **Nothing leaves the computer**: there is no cloud service and no account, and the AI
 model runs on the user's own machine. The only network request is a signed-update check, made when the user clicks it.
 
-![Workspace: the To do list, statement import and the register](docs/images/workspace.png)
+![Transactions: search, filters, and who set each category shown by a coloured bar](docs/images/transactions.png)
 
-| Charts & trends: this year against the same dates last year | The register: who set each category is shown by colour |
+| Reports: this year against the same dates last year | Rules: vendor rules, the rule check and the local AI check |
 |---|---|
-| ![Charts](docs/images/charts.png) | ![Register](docs/images/register.png) |
+| ![Reports](docs/images/reports.png) | ![Rules](docs/images/rules.png) |
 
 *Screenshots use the synthetic demo ledger (`python tools/demo.py`), not real data.*
 
@@ -79,8 +79,9 @@ flowchart LR
 
 ## Quality
 
-- **~900 automated tests**: 755 backend (pytest, real SQLite, real HTTP through FastAPI's TestClient) and 136 frontend
-  (`node --test`). They include speed tests on 20,000-row ledgers and privacy tests for logs.
+- **~930 automated tests**: 760 backend (pytest, real SQLite, real HTTP through FastAPI's TestClient), 157 frontend
+  (`node --test`) and 10 Playwright UI tests in a real browser on the demo ledger. They include speed tests on
+  20,000-row ledgers and privacy tests for logs.
 - **AI evaluation**: [`tools/eval_ai_check.py`](tools/eval_ai_check.py) scores the AI check on a labelled synthetic
   set. Precision, recall and the mistakes that get through are reported for scripted answers (in CI) and for real local
   models. Results and what they changed are in [docs/AI_EVAL.md](docs/AI_EVAL.md).
@@ -89,7 +90,8 @@ flowchart LR
   - a check that the version agrees in every file;
   - backend tests on Python 3.12 and 3.14 on Windows;
   - the AI evaluation;
-  - the TypeScript type check, frontend tests and a production build.
+  - the TypeScript type check, frontend tests and a production build;
+  - Playwright UI tests against the synthetic demo ledger.
 - **Releases** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): a `vX.Y.Z` tag runs the tests,
   builds and signs the MSI, writes the update manifest ([`tools/updater_manifest.py`](tools/updater_manifest.py)) and
   SHA-256 checksums, and drafts a GitHub release with the changelog section. Publishing the draft makes it the update
@@ -124,6 +126,7 @@ read; without it, image-only pages stay in the review queue.
 cd backend; ..\.venv\Scripts\python.exe -m pytest -q; cd ..   # backend tests
 python -m ruff check backend tools                             # lint
 npx tsc -b; npm run test:frontend                              # type check, frontend tests
+npx playwright test                                            # UI tests (starts the demo itself)
 python tools/eval_ai_check.py                                  # AI evaluation (offline)
 npm run tauri dev                                              # the desktop app with hot reload
 python tools/version.py 0.5.0                                  # set the version in every file

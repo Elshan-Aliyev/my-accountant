@@ -5,6 +5,16 @@ the Windows installer in CI.
 
 ## Unreleased
 
+- **Redesigned interface.**
+  - Five pages instead of one long one: Inbox, Transactions, Reports, Rules and Settings.
+  - A sidebar that stays in view, with the Personal/Business switch at the top.
+  - Readable text sizes and contrast.
+  - One money format (83,801.77) and one date format (Nov 20, 2026).
+  - Clear button styles; destructive actions are red.
+- **Transactions:** one line per transaction and four columns by default, with the rest under Columns. Uncategorized and Flagged are one-click filters, and the rarely used filters are under More filters.
+- **Reports:** By category and By period share one date range with presets, and update as soon as it changes.
+- 10 Playwright UI tests run in CI against the demo ledger.
+
 - **Check for updates** (Settings → Preferences): the app checks GitHub only when clicked, shows the new version's
   notes, and installs it after a confirmation. Installers are signed; an update whose signature does not match the key
   built into the app is refused. The local service is stopped before Windows Installer replaces it.
