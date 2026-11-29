@@ -7,7 +7,8 @@ import { dateText, dateTimeText, moneyText } from "./format";
 import { UpdatesPanel } from "./UpdatesPanel";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
-import { SETTINGS_TABS, settingsHash, viewFromHash, type AppView } from "./settings";
+import { PAGES, TABS, pageHash, settingsHash, viewFromHash, type AppView, type PageId } from "./settings";
+import { BarChart3, Inbox, ListChecks, ReceiptText, Settings as SettingsIcon } from "lucide-react";
 import { entryDetail, filterEntries, merchantListSummary, type MerchantEntry, type MerchantListState } from "./merchantList";
 import { accountSourceText, applyRecordUpdate, buildReviewPatch, currencySourceText, parserWarningText, rememberWanted, formatMinor, reviewFormFrom, summarizeValidation, type ReviewForm, type ValidationResult } from "./staging";
 import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewPath, previewText, resultText, type ExportPreview, type ExportResult } from "./exports";
@@ -33,6 +34,15 @@ import { FirstUseTip, HelpTip } from "./HelpTip";
 import { CategorySummaryPanel, PeriodSummaryPanel } from "./ReportPanels";
 import type { ImportBatch, ImportFile, Overlap, RecordPage, Scope, SourceDocument, StagedRecord } from "./types";
 import "./styles.css";
+
+const PAGE_ICONS: Record<PageId, typeof Inbox> = { inbox: Inbox, transactions: ReceiptText, reports: BarChart3, rules: ListChecks, settings: SettingsIcon };
+const PAGE_TEXT: Record<PageId, { title: string; text: string }> = {
+  inbox: { title: "Inbox", text: "What is waiting for you, and statement imports." },
+  transactions: { title: "Transactions", text: "Every posted transaction: search, categorize, flag and correct." },
+  reports: { title: "Reports", text: "Totals and trends from posted transactions." },
+  rules: { title: "Rules", text: "How categories are filled in for you." },
+  settings: { title: "Settings", text: "Accounts, categories, tax categories and preferences." },
+};
 
 const ask = (message: string) => confirmAction(message, { inDesktop: isTauri, native: nativeConfirm, browser: (text) => window.confirm(text) });
 
@@ -256,7 +266,7 @@ function App() {
 
   useEffect(() => {
     // A workspace anchor (e.g. #transfers) may only exist after leaving Settings: scroll once it is rendered.
-    if (appView.view === "workspace" && appView.anchor) document.getElementById(appView.anchor)?.scrollIntoView();
+    if (appView.anchor) document.getElementById(appView.anchor)?.scrollIntoView();
     else window.scrollTo(0, 0);
   }, [appView]);
 
@@ -271,7 +281,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (appView.view === "settings" && appView.tab === "categories" && serviceOnline) void loadMerchantList(scopeId);
+    if (appView.page === "rules" && serviceOnline) void loadMerchantList(scopeId);
   }, [appView, scopeId, serviceOnline, loadMerchantList]);
 
   useEffect(() => {
@@ -1407,7 +1417,7 @@ function App() {
   useEffect(() => { void loadTodo(scopeId); }, [loadTodo, scopeId, serviceOnline, registerView.data, transferView.data, history.items, vendorRules.items, accounts.items]);
 
   useEffect(() => {
-    if (appView.view === "settings" && appView.tab === "categories") {
+    if (appView.page === "rules") {
       void loadAi(scopeId);
       void loadAiModels();
     }
@@ -1421,7 +1431,7 @@ function App() {
   }, [aiRunning, loadAi, scopeId]);
 
   useEffect(() => {
-    if (appView.view === "settings" && appView.tab === "categories") void loadRuleCheck(scopeId);
+    if (appView.page === "rules") void loadRuleCheck(scopeId);
   }, [appView, loadRuleCheck, scopeId, serviceOnline, vendorRules.items, merchantList.data, categories.items]);
 
   /** Go to a place in the app, scrolling even when the address already points there. */
@@ -1484,61 +1494,51 @@ function App() {
   const visibleTransfers = transferView.scopeId === scopeId ? transferView : { scopeId, data: null, loading: true, error: "" };
   const transferStatusText = serviceOnline ? transfersStatus(visibleTransfers) : "Connect to the local service to see transfers.";
   const appVersion = `v${packageJson.version}`;
+  const waitingCount = visibleTodoItems.reduce((sum, item) => sum + item.count, 0);
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand-mark" aria-hidden="true"><span>A</span></div>
-        <div className="brand-copy">
-          <span className="eyebrow">ACCOUNTING</span>
-          <div className="brand-title-row">
-            <strong>Intelligence</strong>
-            <span className="version-pill">{appVersion}</span>
-          </div>
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true"><span>A</span></div>
+          <div className="brand-copy"><strong>Accounting Intelligence</strong><span className="version-pill">{appVersion}</span></div>
         </div>
-        <div className="sidebar-rule" />
-        <div className="nav-label">WORKSPACE</div>
-        <a className={`nav-item ${appView.view === "workspace" ? "active" : ""}`} href="#todo"><span className="nav-icon">✓</span> To do{!!visibleTodoItems.length && <span className="nav-count">{visibleTodoItems.length}</span>}</a>
-        <a className="nav-item" href="#imports"><span className="nav-icon">↥</span> Statement imports</a>
-        <a className="nav-item" href="#transaction-register"><span className="nav-icon">≡</span> Transaction register</a>
-        <a className="nav-item" href="#transfers"><span className="nav-icon">⇄</span> Transfers</a>
-        <a className="nav-item" href="#charts"><span className="nav-icon">◔</span> Charts &amp; trends</a>
-        <a className="nav-item" href="#category-summary"><span className="nav-icon">Σ</span> Category summary</a>
-        <a className="nav-item" href="#period-summary"><span className="nav-icon">▦</span> Period summary</a>
-        <div className="nav-label">SETTINGS</div>
-        {SETTINGS_TABS.map((tab) => <a key={tab.id} className={`nav-item ${appView.view === "settings" && appView.tab === tab.id ? "active" : ""}`} href={settingsHash(tab.id)}><span className="nav-icon">⚙</span> {tab.label}</a>)}
+        <label className="scope-switch">
+          <span>Books</span>
+          <select id="scope" aria-label="Accounting scope" value={scopeId} onChange={(event) => void leaveUnsaved(() => changeScope(event.target.value))} disabled={!scopes.length || busy}>
+            {scopes.map((scope) => <option key={scope.id} value={scope.id}>{scope.name}</option>)}
+          </select>
+        </label>
+        <nav className="nav" aria-label="Main">
+          {PAGES.map((page) => {
+            const Icon = PAGE_ICONS[page.id];
+            const active = appView.page === page.id;
+            return <a key={page.id} className={`nav-item ${active ? "active" : ""}`} aria-current={active ? "page" : undefined} href={pageHash(page.id)}>
+              <Icon className="nav-icon" size={18} strokeWidth={1.75} aria-hidden="true" /> {page.label}
+              {page.id === "inbox" && waitingCount > 0 && <span className="nav-count" aria-label={`${waitingCount} waiting`}>{waitingCount.toLocaleString("en-US")}</span>}
+            </a>;
+          })}
+        </nav>
         <div className="sidebar-bottom">
           <span className={`service-dot ${serviceOnline ? "online" : ""}`} />
           <span>{serviceOnline ? "Local service connected" : "Local service offline"}</span>
-          <button className="icon-button" onClick={() => void refresh()} aria-label="Refresh service status">↻</button>
+          <button className="icon-button" onClick={() => void refresh()} aria-label="Refresh service status" title="Check the connection">↻</button>
         </div>
       </aside>
 
       <main className="main-content">
-        <header className="topbar">
-          <div><span className="eyebrow">DOCUMENT CENTER</span><span className="breadcrumb"> / {appView.view === "settings" ? "Settings" : "Workspace"}</span></div>
-          <div className="local-badge"><span className="lock-icon">▣</span> Stored locally</div>
-        </header>
-
-        <section className="page-heading">
+        <header className="page-heading">
           <div>
-            {appView.view === "settings" ? <>
-              <span className="section-kicker">SETTINGS · {selectedScope?.name?.toUpperCase() ?? "SCOPE"}</span>
-              <h1>Settings</h1>
-              <p>Accounts, categories, vendor rules, tax categories and preferences. Everything except Preferences belongs to the selected accounting scope.</p>
-            </> : <>
-              <span className="section-kicker">WORKSPACE</span>
-              <h1>Your books</h1>
-              <p>Start with To do: it lists what is waiting. Import statements, review and post them, then check the register and reports. Click ? next to a button to see what it does.</p>
-            </>}
+            <h1>{PAGE_TEXT[appView.page].title}</h1>
+            <p>{PAGE_TEXT[appView.page].text}</p>
           </div>
-          <div className="scope-control">
-            <label htmlFor="scope">ACCOUNTING SCOPE</label>
-            <select id="scope" value={scopeId} onChange={(event) => void leaveUnsaved(() => changeScope(event.target.value))} disabled={!scopes.length || busy}>
-              {scopes.map((scope) => <option key={scope.id} value={scope.id}>{scope.name}</option>)}
-            </select>
-          </div>
-        </section>
+          <div className="local-badge" title="Your books and statements never leave this computer"><span className="lock-icon">▣</span> Stored locally</div>
+        </header>
+        {TABS[appView.page] && (
+          <nav className="settings-tabs" aria-label={PAGE_TEXT[appView.page].title}>
+            {TABS[appView.page]!.map((tab) => <a key={tab.id} className={appView.tab === tab.id ? "active" : ""} aria-current={appView.tab === tab.id ? "page" : undefined} href={pageHash(appView.page, tab.id)}>{tab.label}</a>)}
+          </nav>
+        )}
 
         {!serviceOnline && (
           <section className="service-callout">
@@ -1548,14 +1548,11 @@ function App() {
           </section>
         )}
 
-        {appView.view === "settings" && <>
-          <nav className="settings-tabs" aria-label="Settings">
-            {SETTINGS_TABS.map((tab) => <a key={tab.id} className={appView.tab === tab.id ? "active" : ""} aria-current={appView.tab === tab.id ? "page" : undefined} href={settingsHash(tab.id)}>{tab.label}</a>)}
-          </nav>
+        {appView.page === "settings" && <>
           {appView.tab === "accounts" && <>
           <section className="accounts-section">
             <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · FINANCIAL ACCOUNTS</span><h2>Accounts</h2></div>
+              <div><h2>Accounts</h2></div>
             </div>
             <p className="accounts-intro">Register the chequing, savings, credit-card and cash accounts this scope uses. Transactions will be posted to a registered, active account.</p>
             <div className="account-form">
@@ -1596,7 +1593,7 @@ function App() {
           {appView.tab === "categories" && <>
           <section className="accounts-section categories-section">
             <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · EXPENSE CATEGORIES</span><h2>Categories <HelpTip id="rules" /></h2></div>
+              <div><h2>Categories <HelpTip id="rules" /></h2></div>
             </div>
             <p className="accounts-intro">Choose a category while reviewing a row. "Remember for this merchant" (on by default) saves a vendor rule, so other rows from the same merchant get the same category, whatever the store number or town. Your own choice on a row always wins. Tax treatment is not set by categories.</p>
             <div className="account-form">
@@ -1627,7 +1624,66 @@ function App() {
                 </div>
               ))}
             </div>
-            <div className="file-list-title">VENDOR RULES <span>{visibleRules.filter((rule) => rule.is_active).length}</span></div>
+          </section>
+
+          </>}
+          {appView.tab === "tax" && <>
+          <section className="accounts-section categories-section">
+            <div className="section-heading-row">
+              <div><h2>Tax categories</h2></div>
+            </div>
+            <p className="accounts-intro">Choose a tax category while reviewing a row to calculate its HST. "HST included" splits the statement amount at the rate you enter here (no rate is assumed). Zero-rated and exempt mean no HST. Rows without a tax category stay undetermined; nothing is calculated for them.</p>
+            <div className="account-form">
+              <label>Name<input value={newTax.name} maxLength={80} placeholder="e.g. HST 13% (Ontario)" onChange={(event) => setNewTax({ ...newTax, name: event.target.value })} disabled={!serviceOnline || taxBusy} /></label>
+              <label>Treatment<select value={newTax.treatment} onChange={(event) => setNewTax({ ...newTax, treatment: event.target.value as TaxTreatment })} disabled={!serviceOnline || taxBusy}>{TAX_TREATMENTS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+              <label>Rate %<input value={newTax.treatment === "included" ? newTax.rate : ""} inputMode="decimal" placeholder={newTax.treatment === "included" ? "e.g. 13" : "No rate"} onChange={(event) => setNewTax({ ...newTax, rate: event.target.value })} disabled={!serviceOnline || taxBusy || newTax.treatment !== "included"} /></label>
+              <button className="primary-button" onClick={() => void addTaxCategory()} disabled={!serviceOnline || taxBusy || !selectedScope}>Add tax category</button>
+            </div>
+            {taxMessage && <div className="notice account-notice">{taxMessage}</div>}
+            <div className="account-list">
+              {visibleTaxCategories.length === 0 ? (
+                <div className="detail-empty">{taxLoading && serviceOnline ? "Loading tax categories…" : "No tax categories in this scope yet."}</div>
+              ) : visibleTaxCategories.map((item) => (
+                <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
+                  {editingTax?.id === item.id ? (
+                    <>
+                      <input value={editingTax.name} maxLength={80} aria-label="Tax category name" onChange={(event) => setEditingTax({ ...editingTax, name: event.target.value })} />
+                      <button className="subtle-button" onClick={() => void saveTaxName()} disabled={taxBusy}>Save</button>
+                      <button className="subtle-button" onClick={() => setEditingTax(null)} disabled={taxBusy}>Cancel</button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="account-name"><strong>{item.name}</strong><small>{item.label}</small></span>
+                      <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
+                      {item.is_active && <button className="subtle-button" onClick={() => setEditingTax({ id: item.id, name: item.name })} disabled={taxBusy}>Rename</button>}
+                      {item.is_active && <button className="subtle-button danger" onClick={() => void retireTaxCategory(item)} disabled={taxBusy}>Deactivate</button>}
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+          </>}
+          {appView.tab === "preferences" && <>
+          <section className="accounts-section">
+            <div className="section-heading-row">
+              <div><h2>Preferences</h2></div>
+            </div>
+            <div className="account-form default-currency">
+              <label>Default currency<select aria-label="Default currency" value={defaultCurrency} onChange={(event) => void changeDefaultCurrency(event.target.value)} disabled={!serviceOnline}>
+                <option value="">None (always ask)</option>
+                {CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
+              </select></label>
+              <p className="review-hint">Used only when a statement shows no currency and the row has no account. A row's account currency comes first. Applies to all scopes; posted transactions never change.</p>
+            </div>
+            <UpdatesPanel inDesktop={isTauri()} unsavedChanges={pendingCategories.size} confirm={ask} />
+            {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
+          </section>
+          </>}
+        </>}
+        {appView.page === "rules" && appView.tab === "rules" && (
+          <section className="accounts-section categories-section" aria-label="Vendor rules">
+            <div className="section-heading-row"><h2>Vendor rules <span className="count-pill">{visibleRules.filter((rule) => rule.is_active).length}</span> <HelpTip id="rules" /></h2></div>
             <p className="accounts-intro">A rule gives its category to every description whose merchant name starts with its words, whatever the bank's card code, store number or town. Rules come before the merchant list; your own choice on a row always wins.</p>
             {ruleCheck.scopeId === scopeId && ruleCheck.findings && (
               <div className={`rule-check ${ruleCheck.findings.length ? "" : "tidy"}`} role="region" aria-label="Rule check">
@@ -1730,7 +1786,11 @@ function App() {
                 </div>
               ))}
             </div>
-            <div className="file-list-title">MERCHANT LIST <span>{merchantList.scopeId === scopeId && merchantList.data ? merchantList.data.entry_count : "…"}</span></div>
+          </section>
+        )}
+        {appView.page === "rules" && appView.tab === "merchants" && (
+          <section className="accounts-section categories-section" aria-label="Merchant list">
+            <div className="section-heading-row"><h2>Merchant list <span className="count-pill">{merchantList.scopeId === scopeId && merchantList.data ? merchantList.data.entry_count : "…"}</span></h2></div>
             <p className="accounts-intro">A built-in list of well-known Canadian merchants (gas stations, grocers, restaurants, phone companies…) mapped to the starter categories. You can give any of them another category and add merchants of your own. When the list is on, money-out rows from these merchants get that category, after your own choices and vendor rules. Stores that sell everything (Costco, Walmart, Amazon, Canadian Tire), transfers, card payments and income are not on it. It never sets tax treatment.</p>
             {merchantList.scopeId === scopeId && merchantList.error && <div className="notice error">{merchantList.error}</div>}
             {merchantList.scopeId === scopeId && merchantList.data && (() => {
@@ -1775,69 +1835,13 @@ function App() {
               </>;
             })()}
           </section>
+        )}
 
-          </>}
-          {appView.tab === "tax" && <>
-          <section className="accounts-section categories-section">
-            <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · TAX CATEGORIES</span><h2>Tax categories</h2></div>
-            </div>
-            <p className="accounts-intro">Choose a tax category while reviewing a row to calculate its HST. "HST included" splits the statement amount at the rate you enter here (no rate is assumed). Zero-rated and exempt mean no HST. Rows without a tax category stay undetermined; nothing is calculated for them.</p>
-            <div className="account-form">
-              <label>Name<input value={newTax.name} maxLength={80} placeholder="e.g. HST 13% (Ontario)" onChange={(event) => setNewTax({ ...newTax, name: event.target.value })} disabled={!serviceOnline || taxBusy} /></label>
-              <label>Treatment<select value={newTax.treatment} onChange={(event) => setNewTax({ ...newTax, treatment: event.target.value as TaxTreatment })} disabled={!serviceOnline || taxBusy}>{TAX_TREATMENTS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-              <label>Rate %<input value={newTax.treatment === "included" ? newTax.rate : ""} inputMode="decimal" placeholder={newTax.treatment === "included" ? "e.g. 13" : "No rate"} onChange={(event) => setNewTax({ ...newTax, rate: event.target.value })} disabled={!serviceOnline || taxBusy || newTax.treatment !== "included"} /></label>
-              <button className="primary-button" onClick={() => void addTaxCategory()} disabled={!serviceOnline || taxBusy || !selectedScope}>Add tax category</button>
-            </div>
-            {taxMessage && <div className="notice account-notice">{taxMessage}</div>}
-            <div className="account-list">
-              {visibleTaxCategories.length === 0 ? (
-                <div className="detail-empty">{taxLoading && serviceOnline ? "Loading tax categories…" : "No tax categories in this scope yet."}</div>
-              ) : visibleTaxCategories.map((item) => (
-                <div className={`account-row ${item.is_active ? "" : "inactive"}`} key={item.id}>
-                  {editingTax?.id === item.id ? (
-                    <>
-                      <input value={editingTax.name} maxLength={80} aria-label="Tax category name" onChange={(event) => setEditingTax({ ...editingTax, name: event.target.value })} />
-                      <button className="subtle-button" onClick={() => void saveTaxName()} disabled={taxBusy}>Save</button>
-                      <button className="subtle-button" onClick={() => setEditingTax(null)} disabled={taxBusy}>Cancel</button>
-                    </>
-                  ) : (
-                    <>
-                      <span className="account-name"><strong>{item.name}</strong><small>{item.label}</small></span>
-                      <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
-                      {item.is_active && <button className="subtle-button" onClick={() => setEditingTax({ id: item.id, name: item.name })} disabled={taxBusy}>Rename</button>}
-                      {item.is_active && <button className="subtle-button danger" onClick={() => void retireTaxCategory(item)} disabled={taxBusy}>Deactivate</button>}
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-          </>}
-          {appView.tab === "preferences" && <>
-          <section className="accounts-section">
-            <div className="section-heading-row">
-              <div><span className="eyebrow">ALL SCOPES · PREFERENCES</span><h2>Preferences</h2></div>
-            </div>
-            <div className="account-form default-currency">
-              <label>Default currency<select aria-label="Default currency" value={defaultCurrency} onChange={(event) => void changeDefaultCurrency(event.target.value)} disabled={!serviceOnline}>
-                <option value="">None (always ask)</option>
-                {CURRENCIES.map((code) => <option key={code} value={code}>{code}</option>)}
-              </select></label>
-              <p className="review-hint">Used only when a statement shows no currency and the row has no account. A row's account currency comes first. Applies to all scopes; posted transactions never change.</p>
-            </div>
-            <UpdatesPanel inDesktop={isTauri()} unsavedChanges={pendingCategories.size} confirm={ask} />
-            {accountMessage && <div className="notice account-notice">{accountMessage}</div>}
-          </section>
-          </>}
-          {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
-        </>}
-
-        {appView.view === "workspace" && <>
+        {appView.page === "inbox" && <>
           <section className="todo-section" id="todo">
             <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · START HERE</span><h2>To do <HelpTip id="todo" /></h2></div>
-              <button className="subtle-button" onClick={() => void loadTodo(scopeId)} disabled={!serviceOnline}>Refresh <span>↻</span></button>
+              <div><h2>To do <HelpTip id="todo" /></h2></div>
+              <button className="subtle-button" onClick={() => void loadTodo(scopeId)} disabled={!serviceOnline} aria-label="Reload" title="Reload">↻</button>
             </div>
             {!serviceOnline && <div className="detail-empty">Connect to the local service to see what is waiting.</div>}
             {visibleTodo?.error && <div className="detail-empty register-error">{visibleTodo.error}</div>}
@@ -1908,7 +1912,7 @@ function App() {
           <section className="history-section">
             <div className="section-heading-row">
               <div><span className="eyebrow">ACTIVITY</span><h2>Import history</h2></div>
-              <button className="subtle-button" onClick={() => void refresh()}>Refresh <span>↻</span></button>
+              <button className="subtle-button" onClick={() => void refresh()} aria-label="Reload" title="Reload">↻</button>
             </div>
             <div className="history-layout">
               <div className="history-list">
@@ -2086,10 +2090,13 @@ function App() {
             </div>
           </section>
 
+        </>}
+
+        {appView.page === "transactions" && <>
           <section className="register-section" id="transaction-register">
             <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER</span><h2>Transaction register</h2></div>
-              <button className="subtle-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading}>Refresh <span>↻</span></button>
+              <div><h2>Transaction register</h2></div>
+              <button className="subtle-button reload-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading} aria-label="Reload" title="Reload">↻</button>
             </div>
             <p className="accounts-intro">Posted transactions exactly as stored, newest first; click a column heading to sort by it, again to reverse. Filters apply as you type and the totals cover every match. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Category changes are kept on screen until you click Save changes. To correct a transaction's date, description or amount, click ✎ on its row; the values as posted are kept. B/P marks a transaction as business or personal, and ⚑ flags it for review; both save at once.</p>
             <div className="source-legend" aria-label="Category colours"><span className="source-swatch source-user" /> Chosen by you <span className="source-swatch source-rule" /> Set by a vendor rule <span className="source-swatch source-builtin" /> Set by the merchant list <HelpTip id="colours" /></div>
@@ -2308,10 +2315,13 @@ function App() {
             </div>
           </section>
 
-          <section className="register-section" id="transfers">
+        </>}
+
+        {appView.page === "reports" && <>
+          {appView.tab === "transfers" && <section className="register-section" id="transfers">
             <div className="section-heading-row">
-              <div><span className="eyebrow">{selectedScope?.name?.toUpperCase() ?? "SCOPE"} · POSTED LEDGER · REVIEW</span><h2>Transfers <HelpTip id="transfers" /></h2></div>
-              <button className="subtle-button" onClick={() => void transferLoader.current?.reload()} disabled={!serviceOnline || visibleTransfers.loading}>Refresh <span>↻</span></button>
+              <div><h2>Transfers <HelpTip id="transfers" /></h2></div>
+              <button className="subtle-button" onClick={() => void transferLoader.current?.reload()} disabled={!serviceOnline || visibleTransfers.loading} aria-label="Reload" title="Reload">↻</button>
             </div>
             <p className="accounts-intro">Possible transfers between this scope's own accounts: a withdrawal and a deposit in different accounts with the same currency and exactly the same amount, at most {visibleTransfers.data?.window_days ?? 3} days apart. Descriptions are not used to match. These are suggestions only: nothing is treated as a transfer until you confirm it, and posted transactions are never changed.</p>
             {transferMessage && <div className="detail-empty">{transferMessage}</div>}
@@ -2345,17 +2355,18 @@ function App() {
                 ))}
               </div>
             ))}
-          </section>
+          </section>}
 
-          <ChartsPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion}
-            fetchComparison={fetchComparison} help={<HelpTip id="charts" />} />
+          {appView.tab === "overview" && <ChartsPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion}
+            fetchComparison={fetchComparison} help={<HelpTip id="charts" />} />}
 
-          <CategorySummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />
+          {appView.tab === "category" && <CategorySummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />}
 
-          <PeriodSummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />
-
-          <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>
+          {appView.tab === "period" && <PeriodSummaryPanel scopeId={scopeId} scopeName={selectedScope?.name ?? "Scope"} online={serviceOnline} refreshKey={ledgerVersion} fetchJson={fetchJson} />}
         </>}
+
+        {(notice || error) && <div className={`notice ${error ? "error" : ""}`}>{error || notice}</div>}
+        {appView.page === "inbox" && <footer className="safety-footer"><span className="shield">◆</span> Imported files are treated as data only and are never executed. Unreadable documents remain in the review queue.</footer>}
       </main>
     </div>
   );

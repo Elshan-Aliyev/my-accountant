@@ -26,3 +26,7 @@ src-tauri/gen/schemas/
 /acceptance-test-data/
 
 /.demo/
+
+# Playwright output
+/test-results/
+/playwright-report/

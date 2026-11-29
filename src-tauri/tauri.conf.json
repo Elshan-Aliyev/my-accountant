@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Accounting Intelligence", "width": 1200, "height": 800 }],
+    "windows": [{ "title": "Accounting Intelligence", "width": 1280, "height": 820, "minWidth": 900, "minHeight": 600 }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data:; connect-src ipc: http://ipc.localhost http://127.0.0.1:* ws://localhost:5173"
     }

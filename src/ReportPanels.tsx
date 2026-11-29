@@ -49,7 +49,7 @@ export function CategorySummaryPanel({ scopeId, scopeName, online, refreshKey, f
   return (
     <section className="register-section" id="category-summary">
       <div className="section-heading-row">
-        <div><span className="eyebrow">{scopeName.toUpperCase()} · POSTED LEDGER · REPORT</span><h2>Category summary</h2></div>
+        <div><h2>Category summary</h2></div>
         <button className="subtle-button" onClick={() => void loader.reload()} disabled={!online || visible.loading}>Refresh <span>↻</span></button>
       </div>
       <p className="accounts-intro">Read-only totals of posted transactions by expense category. Money out and money in are the amounts as posted (including any HST). HST and before-HST totals include only transactions whose tax treatment is known; transactions with undetermined tax are counted separately and never treated as zero. Transfers you have confirmed are shown on their own row; transfers that are unconfirmed, or to accounts you have not registered, stay in the category rows, so these remain cash-flow totals, not income or expenses. Nothing here decides whether HST is recoverable.</p>
@@ -90,7 +90,7 @@ export function PeriodSummaryPanel({ scopeId, scopeName, online, refreshKey, fet
   return (
     <section className="register-section" id="period-summary">
       <div className="section-heading-row">
-        <div><span className="eyebrow">{scopeName.toUpperCase()} · POSTED LEDGER · REPORT</span><h2>Period summary</h2></div>
+        <div><h2>Period summary</h2></div>
         <button className="subtle-button" onClick={() => void loader.reload()} disabled={!online || visible.loading}>Refresh <span>↻</span></button>
       </div>
       <p className="accounts-intro">The Category summary's figures by calendar month or year of the transaction date. Confirmed transfers are shown on their own row, and HST totals include only transactions whose tax is known. Unconfirmed transfers stay in their periods, so these remain cash-flow totals, not income or expenses. Months or years with no posted transactions are not listed.</p>

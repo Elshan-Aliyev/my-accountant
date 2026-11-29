@@ -71,7 +71,7 @@ export function ChartsPanel({ scopeId, scopeName, online, refreshKey, fetchCompa
   return (
     <section className="register-section" id="charts">
       <div className="section-heading-row">
-        <div><span className="eyebrow">{scopeName.toUpperCase()} · POSTED LEDGER · CHARTS</span><h2>Charts &amp; trends {help}</h2></div>
+        <div><h2>Charts &amp; trends {help}</h2></div>
         {loading && <span className="ch-loading"><span className="spinner" /> Loading…</span>}
       </div>
       {error && <div className="detail-empty register-error">The charts could not be loaded: {error}</div>}
