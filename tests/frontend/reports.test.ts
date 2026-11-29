@@ -22,11 +22,11 @@ function summary(scope: string, count = 1, range: Partial<CategorySummary> = {})
 test("summary rows keep unknown HST visibly unknown and amounts exact", () => {
   assert.equal(SUMMARY_COLUMNS.length, 9);
   assert.deepEqual(toSummaryRow(figures(), "CAD", "Uncategorized"),
-    ["Uncategorized", "1", "3.00 CAD", "0.00 CAD", "−3.00 CAD", "—", "—", "1", "−3.00 CAD"]);
+    ["Uncategorized", "1", "3.00", "0.00", "−3.00", "—", "—", "1", "−3.00"]);
   assert.deepEqual(toSummaryRow(figures({ transaction_count: 3, money_out_minor: 11400, money_in_minor: 1130, net_cash_flow_minor: -10270,
     tax_known_count: 3, hst_amount_minor: -1182, before_hst_net_minor: -9088, tax_undetermined_count: 0, tax_undetermined_cash_flow_minor: 0 }), "USD", "Supplies"),
-  ["Supplies", "3", "114.00 USD", "11.30 USD", "−102.70 USD", "−11.82 USD", "−90.88 USD", "0", "0.00 USD"]);
-  assert.equal(toSummaryRow(figures({ hst_amount_minor: 0, before_hst_net_minor: -4250 }), "CAD", "Food")[5], "0.00 CAD"); // known zero
+  ["Supplies", "3", "114.00", "11.30", "−102.70", "−11.82", "−90.88", "0", "0.00"]);
+  assert.equal(toSummaryRow(figures({ hst_amount_minor: 0, before_hst_net_minor: -4250 }), "CAD", "Food")[5], "0.00"); // known zero
   assert.equal(summaryCategoryLabel({ ...figures(), category_id: null, category: null }), "Uncategorized");
 });
 

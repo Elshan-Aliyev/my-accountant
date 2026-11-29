@@ -1,6 +1,6 @@
 /** Read-only category summary of one scope's posted ledger (exact integer cents; unknown stays unknown). */
 
-import { formatSignedMinor } from "./register.ts";
+import { moneyText } from "./format.ts";
 
 export type SummaryFigures = {
   transaction_count: number;
@@ -74,7 +74,7 @@ export function summaryPath(scopeId: string, range: DateRange): string {
 }
 
 function money(minor: number | null, currency: string): string {
-  return minor === null ? UNKNOWN : `${formatSignedMinor(minor)} ${currency}`;
+  return minor === null ? UNKNOWN : moneyText(minor);  // the table caption names the currency
 }
 
 /** Display cells in SUMMARY_COLUMNS order; ``label`` names the row (a category, "Uncategorized" or "Total"). */

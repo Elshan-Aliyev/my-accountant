@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
 import { confirmAction } from "./confirm";
+import { dateText, dateTimeText, moneyText } from "./format";
 import { UpdatesPanel } from "./UpdatesPanel";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
@@ -13,7 +14,7 @@ import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewP
 import packageJson from "../package.json";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { rangeProblem, type DateRange } from "./reports";
-import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, formatSignedMinor, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { ChartsPanel } from "./ChartsPanel";
 import type { YearComparison } from "./charts";
 import { aiCheckPath, isRunning, learnedText, progressText, type AiModels, type AiState } from "./aiCheck";
@@ -1583,8 +1584,8 @@ function App() {
                       <span className="account-name"><strong>{account.name}</strong><small>{account.account_type_label} · {account.currency}{account.account_number ? ` · No. ${account.account_number}` : ""}</small></span>
                       <span className={`status-pill ${account.is_active ? "status-completed" : "status-rejected"}`}>{account.is_active ? "Active" : "Inactive"}</span>
                       {account.is_active && <button className="subtle-button" onClick={() => setEditing({ id: account.id, name: account.name, account_type: account.account_type, account_number: account.account_number ?? "" })} disabled={accountBusy}>Edit</button>}
-                      {account.is_active && <button className="subtle-button" onClick={() => void deactivateAccount(account)} disabled={accountBusy}>Deactivate</button>}
-                      <button className="subtle-button" onClick={() => void deleteAccount(account)} disabled={accountBusy}>Delete</button>
+                      {account.is_active && <button className="subtle-button danger" onClick={() => void deactivateAccount(account)} disabled={accountBusy}>Deactivate</button>}
+                      <button className="subtle-button danger" onClick={() => void deleteAccount(account)} disabled={accountBusy}>Delete</button>
                     </>
                   )}
                 </div>
@@ -1620,7 +1621,7 @@ function App() {
                       <span className="account-name"><strong>{item.name}</strong></span>
                       <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
                       {item.is_active && <button className="subtle-button" onClick={() => setEditingCategory({ id: item.id, name: item.name })} disabled={categoryBusy}>Rename</button>}
-                      {item.is_active && <button className="subtle-button" onClick={() => void retireCategory(item)} disabled={categoryBusy}>Deactivate</button>}
+                      {item.is_active && <button className="subtle-button danger" onClick={() => void retireCategory(item)} disabled={categoryBusy}>Deactivate</button>}
                     </>
                   )}
                 </div>
@@ -1725,7 +1726,7 @@ function App() {
                     <button className="subtle-button" onClick={() => void saveRuleText(rule)} disabled={categoryBusy}>Save</button>
                     <button className="subtle-button" onClick={() => setEditingRule(null)} disabled={categoryBusy}>Cancel</button>
                   </> : <button className="subtle-button" onClick={() => setEditingRule({ id: rule.id, text: rule.match_text })} disabled={categoryBusy}>Edit name</button>}
-                  <button className="subtle-button" onClick={() => void retireRule(rule)} disabled={categoryBusy}>Stop applying</button>
+                  <button className="subtle-button danger" onClick={() => void retireRule(rule)} disabled={categoryBusy}>Stop applying</button>
                 </div>
               ))}
             </div>
@@ -1805,7 +1806,7 @@ function App() {
                       <span className="account-name"><strong>{item.name}</strong><small>{item.label}</small></span>
                       <span className={`status-pill ${item.is_active ? "status-completed" : "status-rejected"}`}>{item.is_active ? "Active" : "Inactive"}</span>
                       {item.is_active && <button className="subtle-button" onClick={() => setEditingTax({ id: item.id, name: item.name })} disabled={taxBusy}>Rename</button>}
-                      {item.is_active && <button className="subtle-button" onClick={() => void retireTaxCategory(item)} disabled={taxBusy}>Deactivate</button>}
+                      {item.is_active && <button className="subtle-button danger" onClick={() => void retireTaxCategory(item)} disabled={taxBusy}>Deactivate</button>}
                     </>
                   )}
                 </div>
@@ -1918,7 +1919,7 @@ function App() {
                 ) : visibleHistory.map((batch) => (
                   <button className={`history-card ${activeBatch?.id === batch.id ? "selected" : ""}`} key={batch.id} onClick={() => void openBatch(batch.id)}>
                     <span className="history-symbol">▤</span>
-                    <span className="history-main"><strong>{folderName(batch.selected_folder)}</strong><small>{batch.scope_name ?? scopes.find((scope) => scope.id === batch.scope_id)?.name ?? "Accounting scope"} · {new Date(batch.created_at).toLocaleString()}</small></span>
+                    <span className="history-main"><strong>{folderName(batch.selected_folder)}</strong><small>{batch.scope_name ?? scopes.find((scope) => scope.id === batch.scope_id)?.name ?? "Accounting scope"} · {dateTimeText(batch.created_at)}</small></span>
                     <span className={`status-pill ${historyStatus(batch).className}`}>{historyStatus(batch).label}</span>
                     <span className="history-count">{historyCountText(batch)}</span>
                   </button>
@@ -1927,7 +1928,7 @@ function App() {
               <div className="detail-panel">
                 {activeBatch ? (
                   <>
-                    <div className="detail-heading"><div><span className="eyebrow">BATCH DETAILS · {new Date(activeBatch.created_at).toLocaleString()}</span><h3>{folderName(activeBatch.selected_folder)}</h3></div><span className={`status-pill status-${activeBatch.status}`}>{activeBatch.status}</span></div>
+                    <div className="detail-heading"><div><span className="eyebrow">BATCH DETAILS · {dateTimeText(activeBatch.created_at)}</span><h3>{folderName(activeBatch.selected_folder)}</h3></div><span className={`status-pill status-${activeBatch.status}`}>{activeBatch.status}</span></div>
                     <div className="summary-grid">
                       <div><strong>{activeBatch.file_count}</strong><span>Files scanned</span></div>
                       <div><strong>{(activeBatch.counts?.parsed ?? 0) + (activeBatch.counts?.review ?? 0)}</strong><span>Files processed</span></div>
@@ -1937,7 +1938,7 @@ function App() {
                       <div><strong>{activeBatch.overlap_candidate_count ?? 0}</strong><span>Possible overlaps</span></div>
                     </div>
                     {validation?.posting
-                      ? <div className="staging-notice posted-notice"><span>✓</span> Posted to the ledger on {new Date(validation.posting.posted_at).toLocaleString()}: {validation.posting.posted_count} transactions{validation.posting.excluded_count ? `, ${validation.posting.excluded_count} excluded rows not posted` : ""}.</div>
+                      ? <div className="staging-notice posted-notice"><span>✓</span> Posted to the ledger on {dateTimeText(validation.posting.posted_at)}: {validation.posting.posted_count} transactions{validation.posting.excluded_count ? `, ${validation.posting.excluded_count} excluded rows not posted` : ""}.</div>
                       : validation?.partial_posting
                         ? <div className="staging-notice"><span>◌</span> Partially posted: {validation.counts.posted} ready rows are in the ledger. Unresolved rows remain staged and editable.</div>
                       : <div className="staging-notice"><span>◌</span> Extraction candidates only. Nothing in this import has been posted to accounting transactions yet.</div>}
@@ -2153,7 +2154,7 @@ function App() {
                 <label className="checkbox-label"><input type="checkbox" checked={ledgerRemember} disabled={ledgerBusy} onChange={(e) => setLedgerRemember(e.target.checked)} /> Also use for future imports from these merchants</label><HelpTip id="remember" />
                 <label className="checkbox-label"><input type="checkbox" checked={ledgerApplyAll} disabled={ledgerBusy} onChange={(e) => setLedgerApplyAll(e.target.checked)} /> Apply to all other uncategorized transactions from these merchants</label>
                 <button className="primary-button" onClick={() => void saveLedgerChanges()} disabled={ledgerBusy || !serviceOnline}>Save changes</button>
-                <button className="subtle-button" onClick={() => void leaveUnsaved(() => { setPendingCategories(new Map()); setLedgerMessage("Unsaved changes discarded."); })} disabled={ledgerBusy}>Discard changes</button>
+                <button className="subtle-button danger" onClick={() => void leaveUnsaved(() => { setPendingCategories(new Map()); setLedgerMessage("Unsaved changes discarded."); })} disabled={ledgerBusy}>Discard changes</button>
               </div>
             )}
             {ledgerMessage && <div className="detail-empty" role="status">{ledgerMessage}</div>}
@@ -2175,11 +2176,11 @@ function App() {
                         <input type="checkbox" checked={duplicateTicks.has(item.id)} disabled={ledgerBusy || item.in_transfer}
                           title={item.in_transfer ? "Part of a confirmed transfer, so it is kept" : "Remove this copy"}
                           onChange={(e) => setDuplicateTicks((current) => { const next = new Set(current); if (e.target.checked) next.add(item.id); else next.delete(item.id); return next; })} />
-                        <span className="date-cell">{item.transaction_date ?? "—"}</span>
+                        <span className="date-cell">{item.transaction_date ? dateText(item.transaction_date) : "—"}</span>
                         <span className="duplicate-description">{item.description}</span>
                         <span>{item.account_name ?? "—"}</span>
                         <span>{item.category ?? "Uncategorized"}</span>
-                        <span className="amount">{item.direction === "debit" ? "out" : "in"} {formatSignedMinor(item.amount_minor)} {item.currency}</span>
+                        <span className="amount">{item.direction === "debit" ? "out" : "in"} {moneyText(item.amount_minor, item.currency)}</span>
                         {item.id === group.keep_id && <span className="keep-tag">Keep</span>}
                       </label>
                     ))}

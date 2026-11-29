@@ -1,6 +1,7 @@
 /** Editing one posted transaction (date, description, amount, money in/out), its review flag and its B/P use, and how
  * the register shows who set each category. The server keeps the values as posted beside an edited transaction. */
 
+import { moneyText } from "./format.ts";
 import { formatSignedMinor, parseAmount, type RegisterItem } from "./register.ts";
 
 export type EditDraft = { transaction_date: string; description: string; amount: string; direction: string };
@@ -59,7 +60,7 @@ export function editBody(item: RegisterItem, draft: EditDraft): { body: EditBody
 export function asPostedText(item: RegisterItem): string {
   const posted = item.as_posted;
   if (!item.edited || !posted) return "";
-  const amount = posted.amount_minor === null ? "—" : `${formatSignedMinor(posted.amount_minor)} ${item.currency}`;
+  const amount = posted.amount_minor === null ? "—" : moneyText(posted.amount_minor, item.currency);
   return `Edited. As posted: ${posted.transaction_date ?? "—"} · ${posted.description ?? "—"} · money ${posted.direction === "credit" ? "in" : "out"} ${amount}`;
 }
 

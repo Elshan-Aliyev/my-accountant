@@ -1,6 +1,6 @@
 /** Transfers between a scope's own accounts: deterministic suggestions that only the user can confirm or dismiss. */
 
-import { formatSignedMinor } from "./register.ts";
+import { moneyText } from "./format.ts";
 
 export type TransferLeg = {
   transaction_id: string;
@@ -34,7 +34,7 @@ export function legText(leg: TransferLeg): string {
 }
 
 export function amountText(item: { amount_minor: number; currency: string }): string {
-  return `${formatSignedMinor(item.amount_minor)} ${item.currency}`;
+  return moneyText(item.amount_minor, item.currency);
 }
 
 export function gapText(days: number): string {

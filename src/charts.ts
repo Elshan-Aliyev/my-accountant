@@ -1,5 +1,6 @@
 /** Charts & trends: a year against the year before over the same span of dates, by month and by category.
  * Read-only; the figures come from /reports/year-comparison (exact integer cents, confirmed transfers left out). */
+import { moneyText as formatMoney } from "./format.ts";
 
 export type CompareTotals = { money_out_minor: number; money_in_minor: number; transaction_count: number; uncategorized_out_minor: number };
 /** A month after the compared span has null figures in both years (it has not happened yet). */
@@ -50,9 +51,7 @@ export function compactAmount(minor: number): string {
 /** The exact amount with thousands separators, as in tooltips and tiles. */
 export function moneyText(minor: number | null, currency: string): string {
   if (minor === null) return "—";
-  const magnitude = Math.abs(minor);
-  const whole = Math.floor(magnitude / 100).toLocaleString("en-US");
-  return `${minor < 0 ? "−" : ""}${whole}.${String(magnitude % 100).padStart(2, "0")} ${currency}`;
+  return formatMoney(minor, currency);
 }
 
 export function changeText(current: number, previous: number): string {

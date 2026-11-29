@@ -25,7 +25,7 @@ test("the register has exactly the twelve columns in the required order", () => 
 
 test("a posted row maps to twelve cells and unknown values stay visibly unknown", () => {
   const row = toRegisterRow(item(["2026-02-01", "Synthetic Chequing", "Synthetic Clean Rent", null, null, 70000, 0, null, null, null, "undetermined", null]));
-  assert.deepEqual(row, ["2026-02-01", "Synthetic Chequing", "Synthetic Clean Rent", "Uncategorized", "—",
+  assert.deepEqual(row, ["Feb 1, 2026", "Synthetic Chequing", "Synthetic Clean Rent", "Uncategorized", "—",
     "700.00 CAD", "0.00 CAD", "—", "—", "—", "Undetermined", "—"]);
   assert.equal(row.length, 12);
 });

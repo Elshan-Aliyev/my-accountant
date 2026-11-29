@@ -1,5 +1,6 @@
 /** 12-column transaction register for one accounting scope (values exactly as stored in the ledger), with search and
  * category filters and category changes. Editing one transaction, its flag and its B/P use: see transactionEdit.ts. */
+import { dateText, moneyText } from "./format.ts";
 
 export const REGISTER_COLUMNS = [
   "Date", "Payment Source", "Description", "Expense Category", "Tax category", "Withdrawal (HST)", "Deposit (HST)",
@@ -73,7 +74,8 @@ export function toRegisterRow(item: RegisterItem): string[] {
     if (index === 3) return value === null ? "Uncategorized" : String(value);
     if (index === 10) return value === null ? UNKNOWN : HST_LABELS[String(value)] ?? String(value);
     if (value === null || value === "") return UNKNOWN;
-    if (AMOUNT_COLUMNS.has(index)) return `${formatSignedMinor(Number(value))} ${item.currency}`;
+    if (AMOUNT_COLUMNS.has(index)) return moneyText(Number(value), item.currency);
+    if (index === 0) return dateText(String(value));
     return String(value);
   });
 }
@@ -146,7 +148,7 @@ export function sortIndicator(filter: RegisterFilter, key: SortKey): string {
 }
 
 export function totalsText(totals: CurrencyTotals[]): string {
-  return totals.map((group) => `${group.currency}: out ${formatSignedMinor(group.money_out_minor)}, in ${formatSignedMinor(group.money_in_minor)}`
+  return totals.map((group) => `${group.currency}: out ${moneyText(group.money_out_minor)}, in ${moneyText(group.money_in_minor)}`
     + (group.amount_unknown_count ? ` (${group.amount_unknown_count} without an amount)` : "")).join(" · ");
 }
 
