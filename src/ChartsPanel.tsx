@@ -186,8 +186,8 @@ function Charts({ data, measure, setMeasure, hoverMonth, setHoverMonth, setYear,
         <div className="ch-card-head">
           <strong>Money out by category</strong>
           <div className="ch-legend" aria-hidden="true">
-            <span><i className="ch-swatch current" />{year}</span>
             <span><i className="ch-swatch previous" />{previous}</span>
+            <span><i className="ch-swatch current" />{year}</span>
           </div>
         </div>
         {!rows.length && <div className="detail-empty">No money out in either year.</div>}
@@ -196,8 +196,8 @@ function Charts({ data, measure, setMeasure, hoverMonth, setHoverMonth, setYear,
             <div className="ch-cat-row" role="row" key={row.key}>
               <span className="ch-cat-name" role="rowheader" title={row.label}>{row.label}</span>
               <span className="ch-cat-bars" role="cell">
-                <span className="ch-hbar current" style={{ width: `${(row.current_out_minor / categoryMax) * 100}%` }} title={`${year}: ${moneyText(row.current_out_minor, currency)}`} />
                 <span className="ch-hbar previous" style={{ width: `${(row.previous_out_minor / categoryMax) * 100}%` }} title={`${previous}: ${moneyText(row.previous_out_minor, currency)}`} />
+                <span className="ch-hbar current" style={{ width: `${(row.current_out_minor / categoryMax) * 100}%` }} title={`${year}: ${moneyText(row.current_out_minor, currency)}`} />
               </span>
               <span className="ch-cat-values" role="cell"><b>{moneyText(row.current_out_minor, currency)}</b><small>{moneyText(row.previous_out_minor, currency)}</small></span>
               <span className={`ch-change ${deltaTone("out", row.current_out_minor, row.previous_out_minor)}`} role="cell">{changeText(row.current_out_minor, row.previous_out_minor)}</span>

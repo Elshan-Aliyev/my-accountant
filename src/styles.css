@@ -482,3 +482,6 @@ details.export-panel[open] > summary { margin-bottom: 8px; }
 .report-range label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .report-range input { height: 34px; border: 1px solid #cdd8d0; border-radius: 6px; padding: 0 8px; font: inherit; font-size: 13px; }
 .section-heading-row h2 { display: flex; align-items: center; gap: 6px; }
+
+/* UI step 5. */
+.history-empty { background: white; border: 1px solid var(--line); border-radius: 8px; padding: 18px; text-align: left; font-size: 14px; }

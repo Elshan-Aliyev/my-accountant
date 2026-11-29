@@ -1803,7 +1803,7 @@ function App() {
         {appView.page === "rules" && appView.tab === "merchants" && (
           <section className="accounts-section categories-section" aria-label="Merchant list">
             <div className="section-heading-row"><h2>Merchant list <span className="count-pill">{merchantList.scopeId === scopeId && merchantList.data ? merchantList.data.entry_count : "…"}</span></h2></div>
-            <p className="accounts-intro">A built-in list of well-known Canadian merchants (gas stations, grocers, restaurants, phone companies…) mapped to the starter categories. You can give any of them another category and add merchants of your own. When the list is on, money-out rows from these merchants get that category, after your own choices and vendor rules. Stores that sell everything (Costco, Walmart, Amazon, Canadian Tire), transfers, card payments and income are not on it. It never sets tax treatment.</p>
+            <p className="accounts-intro">Well-known Canadian merchants and their starter categories, used after your own choices and vendor rules. <HelpTip id="merchantList" /></p>
             {merchantList.scopeId === scopeId && merchantList.error && <div className="notice error">{merchantList.error}</div>}
             {merchantList.scopeId === scopeId && merchantList.data && (() => {
               const data = merchantList.data;
@@ -1923,10 +1923,12 @@ function App() {
 
           <section className="history-section">
             <div className="section-heading-row">
-              <div><span className="eyebrow">ACTIVITY</span><h2>Import history</h2></div>
+              <h2>Import history</h2>
               <button className="subtle-button" onClick={() => void refresh()} aria-label="Reload" title="Reload">↻</button>
             </div>
-            <div className="history-layout">
+            {visibleHistory.length === 0 && !(historyLoading && serviceOnline)
+              ? <div className="detail-empty history-empty">No imports yet. Choose a statement folder above to start.</div>
+              : <div className="history-layout">
               <div className="history-list">
                 {visibleHistory.length === 0 && historyLoading && serviceOnline ? (
                   <div className="empty-state"><div className="empty-icon">▤</div><strong>Loading imports…</strong><span>Reading this scope's import history.</span></div>
@@ -2099,7 +2101,7 @@ function App() {
                   </>
                 ) : <div className="detail-empty detail-placeholder">Select an import to view its document status and extraction summary.</div>}
               </div>
-            </div>
+            </div>}
           </section>
 
         </>}
