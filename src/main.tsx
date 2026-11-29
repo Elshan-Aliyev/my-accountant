@@ -4,6 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
 import { confirmAction } from "./confirm";
 import { dateText, dateTimeText, moneyText } from "./format";
+import { COLUMN_CHOICES, COLUMNS_KEY, DEFAULT_COLUMNS, columnLabel, parseColumns, serializeColumns, toggleColumn } from "./registerColumns";
 import { UpdatesPanel } from "./UpdatesPanel";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
@@ -15,7 +16,7 @@ import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewP
 import packageJson from "../package.json";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { rangeProblem, type DateRange } from "./reports";
-import { NO_FILTER, PAGE_SIZES, REGISTER_COLUMNS, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { NO_FILTER, PAGE_SIZES, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { ChartsPanel } from "./ChartsPanel";
 import type { YearComparison } from "./charts";
 import { aiCheckPath, isRunning, learnedText, progressText, type AiModels, type AiState } from "./aiCheck";
@@ -155,6 +156,15 @@ function App() {
   const fetchJson = useCallback(<T,>(path: string, init?: RequestInit) => request<T>(configRef.current, path, init), []);
   // What is waiting in the selected scope (the To do list), and the first-use tips already seen on this computer.
   const [todoView, setTodoView] = useState<{ scopeId: string; data: Todo | null; error: string }>({ scopeId: "", data: null, error: "" });
+  const [shownColumns, setShownColumns] = useState<number[]>(() => {
+    try { return parseColumns(window.localStorage.getItem(COLUMNS_KEY)); } catch { return DEFAULT_COLUMNS; }
+  });
+  const changeColumns = (index: number) => setShownColumns((current) => {
+    const next = toggleColumn(current, index);
+    try { window.localStorage.setItem(COLUMNS_KEY, serializeColumns(next)); } catch { /* remembered for this session only */ }
+    return next;
+  });
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [tipsSeen, setTipsSeen] = useState<Set<string>>(() => {
     try { return parseSeen(window.localStorage.getItem(TIPS_KEY)); } catch { return new Set(); }
   });
@@ -2094,16 +2104,12 @@ function App() {
 
         {appView.page === "transactions" && <>
           <section className="register-section" id="transaction-register">
-            <div className="section-heading-row">
-              <div><h2>Transaction register</h2></div>
-              <button className="subtle-button reload-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading} aria-label="Reload" title="Reload">↻</button>
-            </div>
-            <p className="accounts-intro">Posted transactions exactly as stored, newest first; click a column heading to sort by it, again to reverse. Filters apply as you type and the totals cover every match. “—” means the value has not been established; HST is never estimated. Only the expense category can be changed here: pick it in a row's Expense Category cell, or search, tick the rows (or select all matches) and set one category for all of them. Category changes are kept on screen until you click Save changes. To correct a transaction's date, description or amount, click ✎ on its row; the values as posted are kept. B/P marks a transaction as business or personal, and ⚑ flags it for review; both save at once.</p>
-            <div className="source-legend" aria-label="Category colours"><span className="source-swatch source-user" /> Chosen by you <span className="source-swatch source-rule" /> Set by a vendor rule <span className="source-swatch source-builtin" /> Set by the merchant list <HelpTip id="colours" /></div>
-            <FirstUseTip id="duplicates" seen={tipsSeen} onSeen={seeTip} />
-            <FirstUseTip id="tools" seen={tipsSeen} onSeen={seeTip} />
+            {(() => {
+              const advanced = [registerDraft.dateFrom, registerDraft.dateTo, registerDraft.direction, registerDraft.amountMin, registerDraft.amountMax, registerDraft.use, registerDraft.removed].filter(Boolean).length;
+              const open = filtersOpen || advanced > 0;
+              return <>
             <div className="register-toolbar">
-              <input type="search" aria-label="Search descriptions" placeholder="Search descriptions or amounts, e.g. Khorak or 45.20" value={registerDraft.search} onChange={(e) => editDraft({ search: e.target.value })} disabled={!serviceOnline} />
+              <input type="search" aria-label="Search descriptions" placeholder="Search description or amount" value={registerDraft.search} onChange={(e) => editDraft({ search: e.target.value })} disabled={!serviceOnline} />
               <select aria-label="Show category" value={registerDraft.category} onChange={(e) => editDraft({ category: e.target.value })} disabled={!serviceOnline}>
                 <option value="">All categories</option>
                 <option value="none">Uncategorized only</option>
@@ -2113,10 +2119,18 @@ function App() {
                 <option value="">All accounts</option>
                 {visibleAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_active ? "" : " (inactive)"}</option>)}
               </select>
-              <button className="subtle-button" title="Find uncategorized transactions that your saved category rules cover, and fill them in for you to check and save" onClick={() => { seeTip("applyRules"); void applyRulesToUncategorized(); }} disabled={!serviceOnline || ledgerBusy}>Apply rules to uncategorized</button><HelpTip id="applyRules" />
-              <button className="subtle-button" title="Find transactions that look like the same transaction posted twice" onClick={() => { seeTip("duplicates"); void findDuplicates(); }} disabled={!serviceOnline || ledgerBusy}>Find duplicates</button><HelpTip id="duplicates" />
+              <button type="button" className={`chip ${registerDraft.category === "none" ? "on" : ""}`} aria-pressed={registerDraft.category === "none"} onClick={() => editDraft({ category: registerDraft.category === "none" ? "" : "none" })} disabled={!serviceOnline}>Uncategorized</button>
+              <button type="button" className={`chip ${registerDraft.flagged ? "on" : ""}`} aria-pressed={registerDraft.flagged} onClick={() => editDraft({ flagged: !registerDraft.flagged })} disabled={!serviceOnline}>Flagged</button>
+              <button type="button" className="secondary-button" aria-expanded={open} onClick={() => setFiltersOpen(!open)} disabled={advanced > 0}>More filters{advanced ? ` (${advanced})` : ""}</button>
+              <details className="columns-menu">
+                <summary className="secondary-button">Columns</summary>
+                <div className="columns-popover" role="group" aria-label="Columns shown">
+                  {COLUMN_CHOICES.map((choice) => <label key={choice.index} className="checkbox-label"><input type="checkbox" checked={shownColumns.includes(choice.index)} onChange={() => changeColumns(choice.index)} /> {choice.label}</label>)}
+                </div>
+              </details>
+              <button className="subtle-button reload-button" onClick={() => void registerLoader.current?.reload()} disabled={!serviceOnline || visibleRegister.loading} aria-label="Reload" title="Reload">↻</button>
             </div>
-            <div className="register-toolbar register-filters">
+            {open && <div className="register-toolbar register-filters" role="group" aria-label="More filters">
               <label>From<input type="date" aria-label="Register from date" value={registerDraft.dateFrom} onChange={(e) => editDraft({ dateFrom: e.target.value })} disabled={!serviceOnline} /></label>
               <label>To<input type="date" aria-label="Register to date" value={registerDraft.dateTo} onChange={(e) => editDraft({ dateTo: e.target.value })} disabled={!serviceOnline} /></label>
               <select aria-label="Money in or out" value={registerDraft.direction} onChange={(e) => editDraft({ direction: e.target.value as RegisterFilter["direction"] })} disabled={!serviceOnline}>
@@ -2131,17 +2145,22 @@ function App() {
                 <option value="business">Business only</option>
                 <option value="personal">Personal only</option>
               </select>
-              <label className="checkbox-label"><input type="checkbox" checked={registerDraft.flagged} onChange={(e) => editDraft({ flagged: e.target.checked })} disabled={!serviceOnline} /> Flagged only</label>
               <label className="checkbox-label" title="Show the duplicate copies you removed, to restore them"><input type="checkbox" checked={registerDraft.removed} onChange={(e) => editDraft({ removed: e.target.checked })} disabled={!serviceOnline} /> Show removed</label><HelpTip id="showRemoved" />
-              <button className="subtle-button" onClick={() => setRegisterDraft({ ...NO_FILTER, sort: registerDraft.sort, dir: registerDraft.dir, pageSize: registerDraft.pageSize })} disabled={!isFiltered(registerDraft)}>Clear filters</button>
-            </div>
+            </div>}
+            {isFiltered(registerDraft) && <button className="subtle-button clear-filters" onClick={() => { setFiltersOpen(false); setRegisterDraft({ ...NO_FILTER, sort: registerDraft.sort, dir: registerDraft.dir, pageSize: registerDraft.pageSize }); }}>Clear filters</button>}
+              </>;
+            })()}
             {registerFilterProblem && <div className="detail-empty register-error">{registerFilterProblem}</div>}
-            {!!visibleRegister.data?.total && (
-              <div className="register-totals">
-                <span>{isFiltered(visibleRegister.filter) ? "Showing" : "All"} <strong>{visibleRegister.data.total}</strong> transaction{visibleRegister.data.total === 1 ? "" : "s"} · {totalsText(registerTotals)}</span>
-                <button className="subtle-button" onClick={() => void selectAllMatching()} disabled={!serviceOnline || ledgerBusy || visibleRegister.loading}>Select all {visibleRegister.data.total} matching</button>
-              </div>
-            )}
+            <div className="register-totals">
+              {!!visibleRegister.data?.total && <span>{isFiltered(visibleRegister.filter) ? "Showing" : "All"} <strong>{visibleRegister.data.total}</strong> transaction{visibleRegister.data.total === 1 ? "" : "s"} · {totalsText(registerTotals)} <HelpTip id="register" /></span>}
+              <span className="register-actions">
+                {!!visibleRegister.data?.total && <button className="subtle-button" onClick={() => void selectAllMatching()} disabled={!serviceOnline || ledgerBusy || visibleRegister.loading}>Select all {visibleRegister.data.total}</button>}
+                <button className="subtle-button" title="Find uncategorized transactions that your saved category rules cover, and fill them in for you to check and save" onClick={() => { seeTip("applyRules"); void applyRulesToUncategorized(); }} disabled={!serviceOnline || ledgerBusy}>Apply rules</button><HelpTip id="applyRules" />
+                <button className="subtle-button" title="Find transactions that look like the same transaction posted twice" onClick={() => { seeTip("duplicates"); void findDuplicates(); }} disabled={!serviceOnline || ledgerBusy}>Find duplicates</button><HelpTip id="duplicates" />
+              </span>
+            </div>
+            <div className="source-legend" aria-label="Who set each category"><span className="source-swatch source-user" /> You <span className="source-swatch source-rule" /> Vendor rule <span className="source-swatch source-builtin" /> Merchant list <HelpTip id="colours" /></div>
+            {!tipsSeen.has("duplicates") ? <FirstUseTip id="duplicates" seen={tipsSeen} onSeen={seeTip} /> : <FirstUseTip id="tools" seen={tipsSeen} onSeen={seeTip} />}
             {ledgerSelection.size > 0 && (
               <div className="ledger-bulk-bar">
                 <strong>{selectionText(ledgerSelection.size, visibleRegister.data?.total ?? 0)}</strong>
@@ -2211,12 +2230,13 @@ function App() {
                     <th scope="col" className="select-cell"><input type="checkbox" aria-label="Select all on this page" checked={registerPageSelection === "all"}
                       ref={(box) => { if (box) box.indeterminate = registerPageSelection === "some"; }}
                       onChange={(e) => setLedgerSelection(toggleIds(ledgerSelection, registerPageIds, e.target.checked))} disabled={ledgerBusy} /></th>
-                    <th scope="col" className="tools-cell">B/P · Review <HelpTip id="tools" /></th>
-                    {REGISTER_COLUMNS.map((column, index) => {
+                    <th scope="col" className="tools-cell"><span className="visually-hidden">Business or personal, review, edit</span><HelpTip id="tools" /></th>
+                    {shownColumns.map((index) => {
+                      const column = columnLabel(index);
                       const key = SORTABLE_COLUMNS[index];
-                      if (!key) return <th key={column} scope="col">{column}</th>;
+                      if (!key) return <th key={column} scope="col" className={index >= 5 && index !== 10 ? "amount" : ""}>{column}</th>;
                       const sorted = registerDraft.sort === key;
-                      return <th key={column} scope="col" aria-sort={sorted ? (registerDraft.dir === "asc" ? "ascending" : "descending") : "none"}>
+                      return <th key={column} scope="col" className={index >= 5 && index !== 10 ? "amount" : ""} aria-sort={sorted ? (registerDraft.dir === "asc" ? "ascending" : "descending") : "none"}>
                         <button className="sort-button" title={`Sort by ${column}`} onClick={() => setRegisterDraft(sortedBy(registerDraft, key))}>{column}{sortIndicator(registerDraft, key)}</button>
                       </th>;
                     })}
@@ -2251,7 +2271,7 @@ function App() {
                               onClick={() => setEditingTx(open ? null : { id: item.id, draft: transactionDraft(item), note: item.flag_note ?? "" })}>✎</button>
                               </>}
                           </td>
-                          {cells.map((cell, index) => index === 3
+                          {shownColumns.map((index) => { const cell = cells[index]; return index === 3
                             ? <td key={index} className={`category-cell ${source?.className ?? ""}`} title={source?.title}>
                                 <select aria-label={`Expense category for ${cells[0]} ${cells[2]}`} value={current} disabled={ledgerBusy || !serviceOnline}
                                   title={unsaved ? `Not saved yet. Saved category: ${cell}` : undefined}
@@ -2262,11 +2282,11 @@ function App() {
                                 </select>
                               </td>
                             : index === 2
-                              ? <td key={index}>{cell}{posted && <span className="edited-mark" title={posted} aria-label={posted}> ✎</span>}{item.flag_note && <span className="flag-note" title={item.flag_note}> · {item.flag_note}</span>}</td>
-                              : <td key={index} className={index === 0 ? "date-cell" : index >= 5 && index !== 10 ? "amount" : ""}>{cell}</td>)}
+                              ? <td key={index} className="description-cell" title={cell}>{cell}{posted && <span className="edited-mark" title={posted} aria-label={posted}> ✎</span>}{item.flag_note && <span className="flag-note" title={item.flag_note}> · {item.flag_note}</span>}</td>
+                              : <td key={index} className={index === 0 ? "date-cell" : index >= 5 && index !== 10 ? `amount ${index === 11 && Number(item.cells[11]) > 0 ? "money-in" : ""}` : ""}>{cell}</td>; })}
                         </tr>
                         {open && (
-                          <tr className="edit-row"><td colSpan={REGISTER_COLUMNS.length + 2}>
+                          <tr className="edit-row"><td colSpan={shownColumns.length + 2}>
                             <div className="edit-form" role="group" aria-label={`Edit ${cells[0]} ${cells[2]}`}>
                               <label>Date<input type="date" value={open.draft.transaction_date} onChange={(e) => setEditingTx({ ...open, draft: { ...open.draft, transaction_date: e.target.value } })} disabled={ledgerBusy} /></label>
                               <label className="wide">Description<input value={open.draft.description} maxLength={500} onChange={(e) => setEditingTx({ ...open, draft: { ...open.draft, description: e.target.value } })} disabled={ledgerBusy} /></label>
@@ -2295,8 +2315,8 @@ function App() {
               <select aria-label="Rows per page" value={registerDraft.pageSize} onChange={(e) => editDraft({ pageSize: Number(e.target.value) })} disabled={!serviceOnline}>
                 {PAGE_SIZES.map((size) => <option key={size} value={size}>{size.toLocaleString()} per page</option>)}
               </select><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page - 1)} disabled={visibleRegister.loading || visibleRegister.page <= 1}>Previous</button><button className="subtle-button" onClick={() => void registerLoader.current?.goTo(visibleRegister.page + 1)} disabled={visibleRegister.loading || visibleRegister.page >= registerPages}>Next</button></div></div>
-            <div className="export-panel">
-              <h3 className="transfer-heading">Export CSV</h3>
+            <details className="export-panel">
+              <summary className="transfer-heading">Export to CSV</summary>
               <p className="accounts-intro">Saves the posted register as a CSV file: the same 12 columns in the same order, oldest first, one currency per file. Amounts are exact; a value that has not been established is left empty, never written as 0. The same selection always produces the same file, and its SHA-256 is shown so the copy can be checked.</p>
               <div className="summary-filter">
                 <label>From<input type="date" aria-label="Export from date" value={exportRange.from} onChange={(e) => setExportRange({ ...exportRange, from: e.target.value })} /></label>
@@ -2312,7 +2332,7 @@ function App() {
               {exportRangeProblem && <div className="detail-empty register-error">{exportRangeProblem}</div>}
               {!exportRangeProblem && serviceOnline && <div className={`detail-empty ${exportPreview.error && exportPreview.key === exportKey ? "register-error" : ""}`}>{exportPreview.error && exportPreview.key === exportKey ? `The export could not be checked: ${exportPreview.error}` : previewText(visibleExportPreview, exportCurrency(visibleExportPreview, exportChosenCurrency))}</div>}
               {exportMessage && <div className="detail-empty export-result">{exportMessage}</div>}
-            </div>
+            </details>
           </section>
 
         </>}

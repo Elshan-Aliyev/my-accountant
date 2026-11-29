@@ -46,7 +46,7 @@ test("a transaction can be flagged for review and found again", async ({ page })
   const flag = register(page).getByRole("button", { name: /^Flag for review/ }).first();
   await flag.click();
   await expect(register(page).getByRole("button", { name: /^Clear review flag/ })).toHaveCount(1);
-  await page.getByRole("checkbox", { name: "Flagged only" }).check();
+  await page.getByRole("button", { name: "Flagged", exact: true }).click();
   await expect(page.getByText(/Showing 1 transaction\b/)).toBeVisible();
 });
 
