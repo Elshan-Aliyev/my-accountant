@@ -80,6 +80,19 @@ export function toRegisterRow(item: RegisterItem): string[] {
   });
 }
 
+/** The statement amount as signed cash flow (in positive, out negative), from the gross pair, which is always stored;
+ * null when neither side is known. Unlike Net Amount it does not wait for the HST treatment. */
+export function signedAmountMinor(item: RegisterItem): number | null {
+  const out = item.cells[5], into = item.cells[6];
+  if ((out === null || out === "") && (into === null || into === "")) return null;
+  return Number(into || 0) - Number(out || 0);
+}
+
+export function registerAmountText(item: RegisterItem): string {
+  const minor = signedAmountMinor(item);
+  return minor === null ? UNKNOWN : moneyText(minor, item.currency);
+}
+
 export function pageCount(total: number, pageSize: number): number {
   return Math.max(1, Math.ceil(total / pageSize));
 }

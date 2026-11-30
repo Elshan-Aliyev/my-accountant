@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  NO_FILTER, REGISTER_COLUMNS, createRegisterLoader, formatSignedMinor, pageCount, registerPath, registerStatus, toRegisterRow,
+  NO_FILTER, REGISTER_COLUMNS, registerAmountText, createRegisterLoader, signedAmountMinor, formatSignedMinor, pageCount, registerPath, registerStatus, toRegisterRow,
   type RegisterItem, type RegisterPage, type RegisterView,
 } from "../../src/register.ts";
 
@@ -33,6 +33,17 @@ test("a posted row maps to twelve cells and unknown values stay visibly unknown"
 test("stored tax values and categories are shown as stored", () => {
   const row = toRegisterRow(item(["2026-04-01", "Synthetic", "Synthetic Taxed", "Synthetic Supplies", "Taxable", 11300, 0, 10000, 0, 1300, "included", -10000], { currency: "USD" }));
   assert.deepEqual(row.slice(3), ["Synthetic Supplies", "Taxable", "113.00 USD", "0.00 USD", "100.00 USD", "0.00 USD", "13.00 USD", "Included", "−100.00 USD"]);
+});
+
+test("the Amount column is the statement amount, known even when HST is undetermined", () => {
+  const out = item(["2026-02-01", "S", "Synthetic Rent", null, null, 70000, 0, null, null, null, "undetermined", null]);
+  const inflow = item(["2026-02-02", "S", "Synthetic Pay", null, null, 0, 125050, null, null, null, "undetermined", null]);
+  assert.equal(signedAmountMinor(out), -70000);
+  assert.equal(signedAmountMinor(inflow), 125050);
+  assert.equal(registerAmountText(out), "−700.00 CAD");
+  assert.equal(registerAmountText(inflow), "1,250.50 CAD");
+  assert.equal(signedAmountMinor(item(["2026-02-03", "S", "x", null, null, null, null, null, null, null, "undetermined", null])), null);
+  assert.equal(registerAmountText(item(["2026-02-03", "S", "x", null, null, null, null, null, null, null, "undetermined", null])), "—");
 });
 
 test("amounts are exact from integer cents, including large and negative ones", () => {

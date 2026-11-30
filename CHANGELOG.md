@@ -3,6 +3,14 @@
 Versions follow `MAJOR.MINOR.PATCH`. `python tools/version.py X.Y.Z` sets the version everywhere; a `vX.Y.Z` tag builds
 the Windows installer in CI.
 
+## 0.5.2 — 2026-11-30
+
+- Fix: the Transactions page's Amount column was empty for every transaction whose HST is not set yet. It showed the
+  net amount before HST, which stays unknown until the tax treatment is decided. Amount is now the statement amount
+  (money in positive, money out negative); the net amount is still under Columns as "Net amount (before HST)". The
+  column choice starts again from the default.
+- The first version installed over the previous one through Check for updates.
+
 ## 0.5.1 — 2026-11-30
 
 - **Redesigned interface.**

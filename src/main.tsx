@@ -4,7 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as nativeConfirm, open, save } from "@tauri-apps/plugin-dialog";
 import { confirmAction } from "./confirm";
 import { dateText, dateTimeText, moneyText } from "./format";
-import { COLUMN_CHOICES, COLUMNS_KEY, DEFAULT_COLUMNS, columnLabel, parseColumns, serializeColumns, toggleColumn } from "./registerColumns";
+import { AMOUNT, COLUMN_CHOICES, COLUMNS_KEY, DEFAULT_COLUMNS, columnLabel, parseColumns, serializeColumns, toggleColumn } from "./registerColumns";
 import { UpdatesPanel } from "./UpdatesPanel";
 import { createHistoryLoader, type HistoryLoader, type HistoryView } from "./historyLoader";
 import { ACCOUNT_INVALID, ACCOUNT_TYPES, CURRENCIES, accountWithNumber, applyAccountChange, validateAccountName, validateAccountNumber, type Account, type AccountType } from "./accounts";
@@ -16,7 +16,7 @@ import { defaultFileName, exportBody, exportCurrency, exportPath, exportPreviewP
 import packageJson from "../package.json";
 import { amountText, createTransferLoader, decisionRequest, gapText, legText, transfersPath, transfersStatus, undoPath, type TransferCandidate, type TransferDecision, type TransferLink, type TransferList, type TransferLoader, type TransferView } from "./transfers";
 import { rangeProblem, type DateRange } from "./reports";
-import { NO_FILTER, PAGE_SIZES, SORTABLE_COLUMNS, categoryChangePath, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
+import { NO_FILTER, PAGE_SIZES, SORTABLE_COLUMNS, categoryChangePath, registerAmountText, createRegisterLoader, filterProblem, isFiltered, matchingIdsPath, pageCount, pageSelection, registerPath, registerStatus, signedAmountMinor, ruleMatchesPath, ruleMatchesText, saveBody, saveConfirmText, saveResultText, selectionText, selectionTotals, shownCategory, sortIndicator, sortedBy, stageCategory, stageMatches, toRegisterRow, toggleIds, totalsText, unsavedText, type CategoryChangeResult, type KnownAmounts, type MatchItem, type RegisterFilter, type RegisterLoader, type RegisterPage, type RegisterView } from "./register";
 import { ChartsPanel } from "./ChartsPanel";
 import type { YearComparison } from "./charts";
 import { aiCheckPath, isRunning, learnedText, progressText, type AiModels, type AiState } from "./aiCheck";
@@ -2247,7 +2247,7 @@ function App() {
                   </tr></thead>
                   <tbody>
                     {visibleRegister.data.items.map((item) => {
-                      const cells = toRegisterRow(item);
+                      const cells = [...toRegisterRow(item), registerAmountText(item)];
                       const saved = item.category_id ?? "";
                       const current = shownCategory(pendingCategories, item);
                       const savedInactive = !!saved && !activeCategories.some((category) => category.id === saved);
@@ -2287,7 +2287,7 @@ function App() {
                               </td>
                             : index === 2
                               ? <td key={index} className="description-cell" title={cell}>{cell}{posted && <span className="edited-mark" title={posted} aria-label={posted}> ✎</span>}{item.flag_note && <span className="flag-note" title={item.flag_note}> · {item.flag_note}</span>}</td>
-                              : <td key={index} className={index === 0 ? "date-cell" : index >= 5 && index !== 10 ? `amount ${index === 11 && Number(item.cells[11]) > 0 ? "money-in" : ""}` : ""}>{cell}</td>; })}
+                              : <td key={index} className={index === 0 ? "date-cell" : index >= 5 && index !== 10 ? `amount ${index === AMOUNT ? ((signedAmountMinor(item) ?? 0) > 0 ? "money-in" : "") : index === 11 && Number(item.cells[11]) > 0 ? "money-in" : ""}` : ""}>{cell}</td>; })}
                         </tr>
                         {open && (
                           <tr className="edit-row"><td colSpan={shownColumns.length + 2}>

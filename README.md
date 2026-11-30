@@ -79,7 +79,7 @@ flowchart LR
 
 ## Quality
 
-- **~930 automated tests**: 760 backend (pytest, real SQLite, real HTTP through FastAPI's TestClient), 157 frontend
+- **~930 automated tests**: 760 backend (pytest, real SQLite, real HTTP through FastAPI's TestClient), 159 frontend
   (`node --test`) and 10 Playwright UI tests in a real browser on the demo ledger. They include speed tests on
   20,000-row ledgers and privacy tests for logs.
 - **AI evaluation**: [`tools/eval_ai_check.py`](tools/eval_ai_check.py) scores the AI check on a labelled synthetic
@@ -110,7 +110,9 @@ python tools/demo.py          # then open http://localhost:5173
 Importing statements needs the desktop app because it opens a native folder picker. Everything else works in the demo.
 For the AI check, install Ollama and run `ollama pull llama3.1`.
 
-**Desktop app**: download the MSI from Releases, or build it (Rust, Visual Studio C++ Build Tools and WebView2 needed):
+**Desktop app**: download the MSI from [Releases](https://github.com/Elshan-Aliyev/my-accountant/releases/latest); an
+installed copy then updates itself from Settings → Preferences → Check for updates. Or build it (Rust, Visual Studio
+C++ Build Tools and WebView2 needed):
 
 ```powershell
 python -m pip install -e ".[dev,build]"; npm ci
@@ -129,7 +131,7 @@ npx tsc -b; npm run test:frontend                              # type check, fro
 npx playwright test                                            # UI tests (starts the demo itself)
 python tools/eval_ai_check.py                                  # AI evaluation (offline)
 npm run tauri dev                                              # the desktop app with hot reload
-python tools/version.py 0.5.0                                  # set the version in every file
+python tools/version.py 0.5.2                                  # set the version in every file
 ```
 
 A local `tauri build` signs the installer for updates, so it needs the update key:
