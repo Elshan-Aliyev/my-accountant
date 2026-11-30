@@ -3,7 +3,7 @@
 Versions follow `MAJOR.MINOR.PATCH`. `python tools/version.py X.Y.Z` sets the version everywhere; a `vX.Y.Z` tag builds
 the Windows installer in CI.
 
-## Unreleased
+## 0.5.1 — 2026-11-30
 
 - **Redesigned interface.**
   - Five pages instead of one long one: Inbox, Transactions, Reports, Rules and Settings.

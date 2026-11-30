@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "accounting-intelligence"
-version = "0.5.0"
+version = "0.5.1"
 description = "Local-first accounting application backend"
 license = "MIT"
 license-files = ["LICENSE"]
